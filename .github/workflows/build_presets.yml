@@ -53,12 +53,20 @@ jobs:
       run: |
         set -o pipefail
         cd libnx
-        if ! make install -j$(nproc) 2>&1 | tee /tmp/libnx.log; then
-          # the log of this step cannot be fetched from every environment, the
-          # failure is repeated as an annotation so it is always visible.
-          tail -n 40 /tmp/libnx.log | sed 's/^/::error::libnx: /'
-          exit 1
-        fi
+        # the build is occasionally killed in the container, likely resource
+        # pressure from the parallel jobs. one clean retry absorbs that.
+        for attempt in 1 2; do
+          if make install -j$(nproc) 2>&1 | tee /tmp/libnx-$attempt.log; then
+            exit 0
+          fi
+          echo "::warning::libnx build failed on attempt $attempt"
+          make clean || true
+          sleep 5
+        done
+        # the log of this step cannot be fetched from every environment, the
+        # failure is repeated as an annotation so it is always visible.
+        tail -n 40 /tmp/libnx-2.log | sed 's/^/::error::libnx: /'
+        exit 1
 
     - name: Configure CMake
       run: cmake --preset ${{ matrix.preset }}
