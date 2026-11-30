@@ -51,6 +51,7 @@ jobs:
 
     - name: Build and install libnx
       run: |
+        set -o pipefail
         cd libnx
         if ! make install -j$(nproc) 2>&1 | tee /tmp/libnx.log; then
           # the log of this step cannot be fetched from every environment, the
@@ -64,6 +65,7 @@ jobs:
 
     - name: Build
       run: |
+        set -o pipefail
         if ! cmake --build --preset ${{ matrix.preset }} --parallel $(nproc) 2>&1 | tee /tmp/build.log; then
           # the log of this step cannot be fetched from every environment, the
           # errors are repeated as annotations so they are always visible.
