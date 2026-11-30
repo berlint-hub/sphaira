@@ -30,7 +30,9 @@
 #include "location.hpp"
 #include "threaded_file_transfer.hpp"
 #include "minizip_helper.hpp"
+#ifdef ENABLE_LIBARCHIVE
 #include "archive_helper.hpp"
+#endif
 #include "title_info.hpp"
 
 #include "yati/yati.hpp"
@@ -46,6 +48,7 @@
 #include <string_view>
 #include <ctime>
 #include <span>
+#include <array>
 #include <utility>
 #include <ranges>
 #include <charconv>
@@ -102,9 +105,12 @@ constexpr std::string_view ZIP_EXTENSIONS[] = {
     "zip",
 };
 // read by libarchive instead of minizip, they are separate code paths.
-constexpr std::string_view ARCHIVE_EXTENSIONS[] = {
-    "7z",
-};
+// empty when libarchive was not compiled in.
+#ifdef ENABLE_LIBARCHIVE
+constexpr std::span<const std::string_view> ARCHIVE_EXTENSIONS = std::array<std::string_view, 1>{"7z"};
+#else
+constexpr std::span<const std::string_view> ARCHIVE_EXTENSIONS{};
+#endif
 // supported music playback extensions.
 constexpr std::string_view MUSIC_EXTENSIONS[] = {
     "bfstm", "bfwav", "wav", "mp3", "ogg", "flac", "adf",
@@ -564,7 +570,7 @@ void FsView::Draw(NVGcontext* vg, Theme* theme) {
             } else if (IsExtension(ext, INSTALL_EXTENSIONS)) {
                 // todo: maybe replace this icon with something else?
                 icon = ThemeEntryID_ICON_NRO;
-            } else if (IsExtension(ext, ZIP_EXTENSIONS) || IsExtension(ext, ARCHIVE_EXTENSIONS)) {
+            } else if (IsExtension(ext, ZIP_EXTENSIONS) || (!ARCHIVE_EXTENSIONS.empty() && IsExtension(ext, ARCHIVE_EXTENSIONS))) {
                 icon = ThemeEntryID_ICON_ZIP;
             } else if (IsExtension(ext, "nro")) {
                 icon = ThemeEntryID_ICON_NRO;
@@ -873,9 +879,12 @@ void FsView::UnzipFiles(fs::FsPath dir_path) {
         for (auto& e : targets) {
             pbox->SetTitle(e.GetName());
             const auto zip_out = GetNewPath(e);
+#ifdef ENABLE_LIBARCHIVE
             if (archive::IsExtension(e.GetExtension())) {
                 R_TRY(archive::ExtractAll(pbox, m_fs.get(), zip_out, dir_path));
-            } else {
+            } else
+#endif
+            {
                 R_TRY(thread::TransferUnzipAll(pbox, zip_out, m_fs.get(), dir_path, nullptr, is_hdd_fs ? thread::Mode::SingleThreaded : thread::Mode::SingleThreadedIfSmaller));
             }
         }
@@ -1797,7 +1806,7 @@ void FsView::DisplayOptions() {
     }
 
     if (m_entries_current.size()) {
-        const auto checked_archive_ext = check_all_ext(ARCHIVE_EXTENSIONS);
+        const auto checked_archive_ext = !ARCHIVE_EXTENSIONS.empty() && check_all_ext(ARCHIVE_EXTENSIONS);
         const auto checked_zip_ext = check_all_ext(ZIP_EXTENSIONS);
         if ((checked_zip_ext || checked_archive_ext) && !m_fs_entry.IsReadOnly()) {
             const auto extract_name = checked_zip_ext ? "Extract zip"_i18n : "Extract 7z"_i18n;

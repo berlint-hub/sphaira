@@ -17,6 +17,10 @@ option(ENABLE_LIBUSBDVD "enables cd/dvd/iso/cue mounting" ON)
 option(ENABLE_FTPSRV "enables MTP server support" ON)
 option(ENABLE_LIBHAZE "enables MTP server support" ON)
 option(ENABLE_OWNFOIL "enables the Ownfoil browser and installer" ON)
+# 7zip extraction is read with libarchive, it is part of switch-portlibs but
+# not of the Switch 2 devkit.
+# needs the portlib: (dkp-)pacman -S switch-libarchive
+option(ENABLE_LIBARCHIVE "enables extracting 7zip archives, requires switch-libarchive" ON)
 
 # audio options.
 option(ENABLE_AUDIO_MP3 "" ON)
@@ -42,7 +46,7 @@ option(ENABLE_DEVOPTAB_SFTP "" OFF)
 # ownfoil installs titles (see include/platform.hpp).
 if (SWITCH2)
     foreach (feature IN ITEMS ENABLE_LIBUSBHSFS ENABLE_NTFS ENABLE_EXT4 ENABLE_LIBUSBDVD ENABLE_NVJPG ENABLE_NSZ
-                              ENABLE_OWNFOIL)
+                              ENABLE_OWNFOIL ENABLE_LIBARCHIVE)
         set(${feature} OFF CACHE BOOL "not available on Switch 2" FORCE)
     endforeach()
 endif()
@@ -146,7 +150,6 @@ add_executable(sphaira
     source/threaded_file_transfer.cpp
     source/title_info.cpp
     source/minizip_helper.cpp
-    source/archive_helper.cpp
     source/msp.cpp
     source/nx_versions.cpp
 
@@ -768,10 +771,14 @@ find_path(minizip_inc minizip REQUIRED)
 find_package(CURL REQUIRED)
 find_library(mbedcrypto_lib mbedcrypto REQUIRED)
 
-# libarchive reads 7zip, it pulls in the lzma/bzip2/lz4/zstd readers.
-# needs the portlib: (dkp-)pacman -S switch-libarchive
-find_library(libarchive_lib archive REQUIRED)
-find_path(libarchive_inc archive.h REQUIRED)
+if (ENABLE_LIBARCHIVE)
+    find_library(libarchive_lib archive REQUIRED)
+    find_path(libarchive_inc archive.h REQUIRED)
+
+    target_compile_definitions(sphaira PRIVATE ENABLE_LIBARCHIVE)
+    target_link_libraries(sphaira PRIVATE ${libarchive_lib})
+    target_sources(sphaira PRIVATE source/archive_helper.cpp)
+endif()
 
 add_library(fatfs
     source/ff16/diskio.c
@@ -799,7 +806,6 @@ target_link_libraries(sphaira PRIVATE
     libzstd_static
 
     ${minizip_lib}
-    ${libarchive_lib}
     ZLIB::ZLIB
     CURL::libcurl
     ${mbedcrypto_lib}
@@ -808,7 +814,6 @@ target_link_libraries(sphaira PRIVATE
 target_include_directories(sphaira PRIVATE
     include
     ${minizip_inc}
-    ${libarchive_inc}
     ${mbedtls_inc}
     include/yati/nx/nxdumptool
 )
