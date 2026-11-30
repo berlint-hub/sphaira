@@ -775,8 +775,13 @@ if (ENABLE_LIBARCHIVE)
     find_library(libarchive_lib archive REQUIRED)
     find_path(libarchive_inc archive.h REQUIRED)
 
+    # the 7zip reader in libarchive is built against these, the portlib does
+    # not record them as dependencies, so they are linked explicitly.
+    find_library(lzma_lib lzma REQUIRED)
+    find_library(bz2_lib bz2 REQUIRED)
+
     target_compile_definitions(sphaira PRIVATE ENABLE_LIBARCHIVE)
-    target_link_libraries(sphaira PRIVATE ${libarchive_lib})
+    target_link_libraries(sphaira PRIVATE ${libarchive_lib} ${lzma_lib} ${bz2_lib})
     target_sources(sphaira PRIVATE source/archive_helper.cpp)
 endif()
 
