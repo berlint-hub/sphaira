@@ -52,7 +52,12 @@ jobs:
     - name: Build and install libnx
       run: |
         cd libnx
-        make install -j$(nproc)
+        if ! make install -j$(nproc) 2>&1 | tee /tmp/libnx.log; then
+          # the log of this step cannot be fetched from every environment, the
+          # failure is repeated as an annotation so it is always visible.
+          tail -n 40 /tmp/libnx.log | sed 's/^/::error::libnx: /'
+          exit 1
+        fi
 
     - name: Configure CMake
       run: cmake --preset ${{ matrix.preset }}
