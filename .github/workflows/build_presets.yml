@@ -63,7 +63,13 @@ jobs:
       run: cmake --preset ${{ matrix.preset }}
 
     - name: Build
-      run: cmake --build --preset ${{ matrix.preset }} --parallel $(nproc)
+      run: |
+        if ! cmake --build --preset ${{ matrix.preset }} --parallel $(nproc) 2>&1 | tee /tmp/build.log; then
+          # the log of this step cannot be fetched from every environment, the
+          # errors are repeated as annotations so they are always visible.
+          grep -E "error:|Error [0-9]|undefined reference" /tmp/build.log | head -n 30 | sed 's/^/::error::build: /' || tail -n 30 /tmp/build.log | sed 's/^/::error::build: /'
+          exit 1
+        fi
 
     - name: Deploy
       if: ${{ github.event_name != 'pull_request' && github.event.action != 'unassigned' }}
