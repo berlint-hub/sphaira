@@ -193,6 +193,11 @@ auto GetCodeMessage(Result rc) -> const char* {
         case Result_GcNoInitialData: return "SphairaError_GcNoInitialData";
         case Result_PlatformUnsupported: return "SphairaError_PlatformUnsupported";
         case Result_AppstoreNoReleaseAsset: return "SphairaError_AppstoreNoReleaseAsset";
+
+        case Result_ArchiveNewFailed: return "SphairaError_ArchiveNewFailed";
+        case Result_ArchiveOpenFailed: return "SphairaError_ArchiveOpenFailed";
+        case Result_ArchiveReadHeaderFailed: return "SphairaError_ArchiveReadHeaderFailed";
+        case Result_ArchiveReadDataFailed: return "SphairaError_ArchiveReadDataFailed";
     }
 
     return "";
@@ -221,6 +226,11 @@ auto GetCodeHint(Result rc) -> std::string {
 
         case FsError_TargetLocked:
             return "The file or folder is in use. Close any running software, turn off FTP / MTP, or restart the console."_i18n;
+
+        case Result_ArchiveOpenFailed:
+        case Result_ArchiveReadHeaderFailed:
+        case Result_ArchiveReadDataFailed:
+            return "The archive is corrupt or uses a compression method that is not supported."_i18n;
     }
 
     return {};

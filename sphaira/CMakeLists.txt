@@ -146,6 +146,7 @@ add_executable(sphaira
     source/threaded_file_transfer.cpp
     source/title_info.cpp
     source/minizip_helper.cpp
+    source/archive_helper.cpp
     source/msp.cpp
     source/nx_versions.cpp
 
@@ -767,6 +768,11 @@ find_path(minizip_inc minizip REQUIRED)
 find_package(CURL REQUIRED)
 find_library(mbedcrypto_lib mbedcrypto REQUIRED)
 
+# libarchive reads 7zip, it pulls in the lzma/bzip2/lz4/zstd readers.
+# needs the portlib: (dkp-)pacman -S switch-libarchive
+find_library(libarchive_lib archive REQUIRED)
+find_path(libarchive_inc archive.h REQUIRED)
+
 add_library(fatfs
     source/ff16/diskio.c
     source/ff16/ff.c
@@ -793,6 +799,7 @@ target_link_libraries(sphaira PRIVATE
     libzstd_static
 
     ${minizip_lib}
+    ${libarchive_lib}
     ZLIB::ZLIB
     CURL::libcurl
     ${mbedcrypto_lib}
@@ -801,6 +808,7 @@ target_link_libraries(sphaira PRIVATE
 target_include_directories(sphaira PRIVATE
     include
     ${minizip_inc}
+    ${libarchive_inc}
     ${mbedtls_inc}
     include/yati/nx/nxdumptool
 )

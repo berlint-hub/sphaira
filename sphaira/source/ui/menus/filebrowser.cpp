@@ -30,6 +30,7 @@
 #include "location.hpp"
 #include "threaded_file_transfer.hpp"
 #include "minizip_helper.hpp"
+#include "archive_helper.hpp"
 #include "title_info.hpp"
 
 #include "yati/yati.hpp"
@@ -99,6 +100,10 @@ constexpr std::string_view COMPRESSED_EXTENSIONS[] = {
 };
 constexpr std::string_view ZIP_EXTENSIONS[] = {
     "zip",
+};
+// read by libarchive instead of minizip, they are separate code paths.
+constexpr std::string_view ARCHIVE_EXTENSIONS[] = {
+    "7z",
 };
 // supported music playback extensions.
 constexpr std::string_view MUSIC_EXTENSIONS[] = {
@@ -559,7 +564,7 @@ void FsView::Draw(NVGcontext* vg, Theme* theme) {
             } else if (IsExtension(ext, INSTALL_EXTENSIONS)) {
                 // todo: maybe replace this icon with something else?
                 icon = ThemeEntryID_ICON_NRO;
-            } else if (IsExtension(ext, ZIP_EXTENSIONS)) {
+            } else if (IsExtension(ext, ZIP_EXTENSIONS) || IsExtension(ext, ARCHIVE_EXTENSIONS)) {
                 icon = ThemeEntryID_ICON_ZIP;
             } else if (IsExtension(ext, "nro")) {
                 icon = ThemeEntryID_ICON_NRO;
@@ -868,7 +873,11 @@ void FsView::UnzipFiles(fs::FsPath dir_path) {
         for (auto& e : targets) {
             pbox->SetTitle(e.GetName());
             const auto zip_out = GetNewPath(e);
-            R_TRY(thread::TransferUnzipAll(pbox, zip_out, m_fs.get(), dir_path, nullptr, is_hdd_fs ? thread::Mode::SingleThreaded : thread::Mode::SingleThreadedIfSmaller));
+            if (archive::IsExtension(e.GetExtension())) {
+                R_TRY(archive::ExtractAll(pbox, m_fs.get(), zip_out, dir_path));
+            } else {
+                R_TRY(thread::TransferUnzipAll(pbox, zip_out, m_fs.get(), dir_path, nullptr, is_hdd_fs ? thread::Mode::SingleThreaded : thread::Mode::SingleThreadedIfSmaller));
+            }
         }
 
         R_SUCCEED();
@@ -1788,8 +1797,11 @@ void FsView::DisplayOptions() {
     }
 
     if (m_entries_current.size()) {
-        if (check_all_ext(ZIP_EXTENSIONS) && !m_fs_entry.IsReadOnly()) {
-            options->Add<SidebarEntryCallback>("Extract zip"_i18n, [this](){
+        const auto checked_archive_ext = check_all_ext(ARCHIVE_EXTENSIONS);
+        const auto checked_zip_ext = check_all_ext(ZIP_EXTENSIONS);
+        if ((checked_zip_ext || checked_archive_ext) && !m_fs_entry.IsReadOnly()) {
+            const auto extract_name = checked_zip_ext ? "Extract zip"_i18n : "Extract 7z"_i18n;
+            options->Add<SidebarEntryCallback>(extract_name, [this](){
                 auto options = std::make_unique<Sidebar>("Extract Options"_i18n, Sidebar::Side::RIGHT);
                 ON_SCOPE_EXIT(App::Push(std::move(options)));
 
