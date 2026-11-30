@@ -107,9 +107,9 @@ constexpr std::string_view ZIP_EXTENSIONS[] = {
 // read by libarchive instead of minizip, they are separate code paths.
 // empty when libarchive was not compiled in.
 #ifdef ENABLE_LIBARCHIVE
-constexpr std::span<const std::string_view> ARCHIVE_EXTENSIONS = std::array<std::string_view, 1>{"7z"};
+constexpr std::array ARCHIVE_EXTENSIONS{std::string_view{"7z"}};
 #else
-constexpr std::span<const std::string_view> ARCHIVE_EXTENSIONS{};
+constexpr std::array<std::string_view, 0> ARCHIVE_EXTENSIONS{};
 #endif
 // supported music playback extensions.
 constexpr std::string_view MUSIC_EXTENSIONS[] = {
