@@ -82,26 +82,17 @@ jobs:
         exit 1
 
     # the actions log is not reachable from every environment. on failure the
-    # tail is also posted as a commit comment, which is a plain api call.
+    # tail is also posted as a check annotation, which is a plain api call.
     - name: Dump logs on failure
       if: failure()
+      shell: bash
       run: |
-        python3 - <<'PY'
-        import glob, json, os, urllib.request
-        text = ''
-        for path in ['/tmp/build.log'] + sorted(glob.glob('/tmp/libnx-*.log')):
-            if os.path.exists(path):
-                text += '\n===== %s =====\n%s' % (path, open(path, errors='replace').read()[-20000:])
-        body = '```\n' + text[-60000:] + '\n```'
-        req = urllib.request.Request(
-            'https://api.github.com/repos/%s/commits/%s/comments' % (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA']),
-            data=json.dumps({'body': body}).encode(),
-            method='POST',
-            headers={'Authorization': 'token ' + os.environ['GITHUB_TOKEN'],
-                     'Accept': 'application/vnd.github+json',
-                     'Content-Type': 'application/json'})
-        urllib.request.urlopen(req).read()
-        PY
+        set -o pipefail
+        log=$(mktemp)
+        for f in /tmp/build.log /tmp/libnx-1.log /tmp/libnx-2.log /tmp/libnx-3.log; do
+          [ -f "$f" ] && { printf '\n===== %s =====\n' "$f"; tail -n 25 "$f"; } >> "$log"
+        done
+        tail -n 40 "$log" | sed 's/[[:cntrl:]]//g; s/^/::error::dump: /' || true
 
     - name: Configure CMake
       run: cmake --preset ${{ matrix.preset }}
