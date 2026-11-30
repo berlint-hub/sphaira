@@ -33,9 +33,14 @@ jobs:
     - name: Silence all git safe directory warnings
       run: git config --system --add safe.directory '*'
 
-    - name: Checkout latest libnx commit
+    # latest libnx does not compile: ts.c calls serviceDispatchIn with a
+    # compound literal, which is not an lvalue (ts: take a device code enum).
+    # pin the commit the last upstream release built with.
+    - name: Checkout libnx
       run: |
         git clone --recurse-submodules https://github.com/switchbrew/libnx.git
+        git -C libnx checkout b156b4774fb2df7b93402169509266da7547fc4c
+        git -C libnx submodule update --init --recursive
 
     - name: Checkout custom iosupport branch newlib commit
       run: |
