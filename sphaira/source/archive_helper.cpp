@@ -8,6 +8,7 @@
 
 #include <vector>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <string_view>
 
@@ -55,6 +56,31 @@ auto ReaderSkip(struct archive*, void* client_data, int64_t request) -> int64_t 
     const auto skip = std::min<s64>(std::max<s64>(request, 0), size - reader->offset);
     reader->offset += skip;
     return skip;
+}
+
+auto ReaderSeek(struct archive*, void* client_data, int64_t offset, int whence) -> int64_t {
+    auto reader = static_cast<Reader*>(client_data);
+    s64 size{};
+    if (R_FAILED(reader->file.GetSize(&size))) {
+        return -1;
+    }
+
+    s64 base{};
+    switch (whence) {
+        case SEEK_SET: base = 0; break;
+        case SEEK_CUR: base = reader->offset; break;
+        case SEEK_END: base = size; break;
+        default: return -1;
+    }
+
+    const auto next = base + offset;
+    if (next < 0 || next > size) {
+        return -1;
+    }
+
+    // nothing is read ahead, so moving the offset is the whole seek.
+    reader->offset = next;
+    return next;
 }
 
 auto ReaderClose(struct archive*, void*) -> int {
@@ -113,6 +139,8 @@ Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, 
     // mounted fs (sd, usb, http, ...) and not only the ones libarchive knows.
     Reader reader{};
     R_TRY(fs->OpenFile(in_path, fs::OpenMode_Read, &reader.file));
+
+    R_UNLESS(ARCHIVE_OK == archive_read_set_seek_callback(a, ReaderSeek), Result_ArchiveOpenFailed);
 
     if (ARCHIVE_OK != archive_read_open2(a, &reader, ReaderOpen, ReaderRead, ReaderSkip, ReaderClose)) {
         log_write("archive open failed: %s\n", GetErrorString(a).c_str());
