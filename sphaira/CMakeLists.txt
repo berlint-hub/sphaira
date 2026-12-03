@@ -51,7 +51,7 @@ if (SWITCH2)
     endforeach()
 endif()
 
-set(sphaira_VERSION 1.1.1)
+set(sphaira_VERSION 1.1.2)
 
 project(sphaira
     VERSION ${sphaira_VERSION}
@@ -414,6 +414,16 @@ if (ENABLE_LIBUSBDVD)
 endif()
 
 if (ENABLE_FTPSRV)
+    # Switch 2 only mounts the user and system bis partitions.
+    set(ftpsrv_switch2_patch)
+    if (SWITCH2)
+        set(ftpsrv_switch2_patch COMMAND ${CMAKE_COMMAND}
+            -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+            -DPATCH=${CMAKE_SOURCE_DIR}/cmake/patches/ftpsrv-switch2-bis.patch
+            -P ${CMAKE_SOURCE_DIR}/cmake/apply_patch.cmake
+        )
+    endif()
+
     FetchContent_Declare(ftpsrv
         GIT_REPOSITORY https://github.com/ITotalJustice/ftpsrv.git
         GIT_TAG 7c82402
@@ -422,6 +432,7 @@ if (ENABLE_FTPSRV)
             -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
             -DPATCH=${CMAKE_SOURCE_DIR}/cmake/patches/ftpsrv-upload-callback.patch
             -P ${CMAKE_SOURCE_DIR}/cmake/apply_patch.cmake
+        ${ftpsrv_switch2_patch}
     )
 
     FetchContent_MakeAvailable(ftpsrv)
@@ -483,7 +494,7 @@ if (ENABLE_LIBHAZE)
 
     FetchContent_Declare(libhaze
         GIT_REPOSITORY https://github.com/R-YaTian/libhaze.git
-        GIT_TAG 9f5467c
+        GIT_TAG fb2eb7846739954dbe57f1d2eb49d960262f933c
         ${libhaze_patch}
     )
 

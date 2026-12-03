@@ -351,6 +351,11 @@
     "- bis_usuario",
     "- bis_sistema"
   ],
+  "bis_fs_user_system_info": [
+    "Muestra los siguientes sistemas BIS:",
+    "- bis_user",
+    "- bis_system"
+  ],
   "Show system contents": "Mostrar contenidos del sistema",
   "Shows the system contents folder.": "Muestra la carpeta de contenidos del sistema.",
   "Show user contents": "Mostrar contenidos de usuario",
@@ -1341,6 +1346,8 @@
   "Installing in the background": "Instalando en segundo plano",
   "Waiting": "En espera",
   "Installing": "Instalando",
+  "Already installing.": "Ya se está instalando.",
+  "Already waiting to install.": "Ya está en espera de instalación.",
   "Failed": "Fallido",
   "Cancelled": "Cancelado",
   "Install queue": "Cola de instalación",
