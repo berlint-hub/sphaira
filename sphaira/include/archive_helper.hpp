@@ -2,6 +2,7 @@
 
 #include "ui/progress_box.hpp"
 #include "fs.hpp"
+#include <string>
 #include <string_view>
 
 namespace sphaira::archive {
@@ -17,6 +18,8 @@ auto IsExtension(std::string_view ext) -> bool;
 
 // extracts every member of the archive at in_path into base_path.
 // entries whose path would escape base_path are skipped.
-Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, const fs::FsPath& base_path);
+// on failure, detail carries libarchive's own message, which names the
+// unsupported compression method or the broken part of the file.
+Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, const fs::FsPath& base_path, std::string* detail = nullptr);
 
 } // namespace sphaira::archive

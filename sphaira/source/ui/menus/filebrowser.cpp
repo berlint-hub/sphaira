@@ -873,7 +873,11 @@ void FsView::UnzipFiles(fs::FsPath dir_path) {
         dir_path = m_path;
     }
 
-    App::Push<ui::ProgressBox>(0, "Extracting "_i18n, "", [this, dir_path, targets](auto pbox) -> Result {
+    // libarchive's own message, shown under the error so an unsupported
+    // compression method or a broken file is not a mystery.
+    auto detail = std::make_shared<std::string>();
+
+    App::Push<ui::ProgressBox>(0, "Extracting "_i18n, "", [this, dir_path, targets, detail](auto pbox) -> Result {
         const auto is_hdd_fs = m_fs->Root().starts_with("ums");
 
         for (auto& e : targets) {
@@ -881,7 +885,7 @@ void FsView::UnzipFiles(fs::FsPath dir_path) {
             const auto zip_out = GetNewPath(e);
 #ifdef ENABLE_LIBARCHIVE
             if (archive::IsExtension(e.GetExtension())) {
-                R_TRY(archive::ExtractAll(pbox, m_fs.get(), zip_out, dir_path));
+                R_TRY(archive::ExtractAll(pbox, m_fs.get(), zip_out, dir_path, detail.get()));
             } else
 #endif
             {
@@ -890,8 +894,8 @@ void FsView::UnzipFiles(fs::FsPath dir_path) {
         }
 
         R_SUCCEED();
-    }, [this](Result rc){
-        App::PushErrorBox(rc, "Extract failed!"_i18n);
+    }, [this, detail](Result rc){
+        App::PushErrorBox(rc, "Extract failed!"_i18n, *detail);
 
         if (R_SUCCEEDED(rc)) {
             App::Notify("Extract success!"_i18n);

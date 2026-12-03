@@ -115,7 +115,17 @@ auto GetErrorString(struct archive* a) -> std::string {
     if (const auto str = archive_error_string(a)) {
         return str;
     }
-    return "unknown";
+    // libarchive leaves this unset when it could not recognise the file at
+    // all, which is what a truncated download or a renamed non-archive is.
+    return "the file was not recognised as a supported archive";
+}
+
+// keeps libarchive's own message, it names the compression method that is
+// missing or the part of the file that is broken.
+void SetDetail(std::string* detail, struct archive* a) {
+    if (detail) {
+        *detail = GetErrorString(a);
+    }
 }
 
 } // namespace
@@ -126,14 +136,36 @@ auto IsExtension(std::string_view ext) -> bool {
     });
 }
 
-Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, const fs::FsPath& base_path) {
+Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, const fs::FsPath& base_path, std::string* detail) {
     auto a = archive_read_new();
     R_UNLESS(a, Result_ArchiveNewFailed);
     ON_SCOPE_EXIT(archive_read_free(a));
 
-    // 7zip only. support_format_all() is not used as it pulls in formats and
-    // program filters that fork(), which a homebrew process cannot do.
-    R_UNLESS(ARCHIVE_OK == archive_read_support_format_7zip(a), Result_ArchiveOpenFailed);
+    // every format libarchive reads. support_format_all() is deliberately not
+    // used: it also enables the program filters, which fork() an external
+    // decompressor, and a homebrew process on the switch cannot fork. these
+    // are the in-process formats, listing them keeps the filters manual too.
+    archive_read_support_format_7zip(a);
+    archive_read_support_format_rar(a);
+    archive_read_support_format_rar5(a);
+    archive_read_support_format_zip(a);
+    archive_read_support_format_tar(a);
+    archive_read_support_format_xar(a);
+    archive_read_support_format_cpio(a);
+    archive_read_support_format_iso9660(a);
+    archive_read_support_format_ar(a);
+    archive_read_support_format_mtree(a);
+    archive_read_support_format_raw(a);
+    archive_read_support_format_empty(a);
+
+    // gzip, bzip2, xz/lzma, lz4 and zstd are all built into the portlib.
+    archive_read_support_filter_gzip(a);
+    archive_read_support_filter_bzip2(a);
+    archive_read_support_filter_xz(a);
+    archive_read_support_filter_lzma(a);
+    archive_read_support_filter_lz4(a);
+    archive_read_support_filter_zstd(a);
+    archive_read_support_filter_compress(a);
 
     // the archive is read through sphaira's fs, so this also works from every
     // mounted fs (sd, usb, http, ...) and not only the ones libarchive knows.
@@ -144,6 +176,7 @@ Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, 
 
     if (ARCHIVE_OK != archive_read_open2(a, &reader, ReaderOpen, ReaderRead, ReaderSkip, ReaderClose)) {
         log_write("archive open failed: %s\n", GetErrorString(a).c_str());
+        SetDetail(detail, a);
         R_THROW(Result_ArchiveOpenFailed);
     }
 
@@ -156,6 +189,7 @@ Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, 
             break;
         } else if (ret < ARCHIVE_WARN) {
             log_write("archive read header failed: %s\n", GetErrorString(a).c_str());
+            SetDetail(detail, a);
             R_THROW(Result_ArchiveReadHeaderFailed);
         } else if (ret == ARCHIVE_WARN) {
             log_write("archive read header warning: %s\n", GetErrorString(a).c_str());
@@ -225,6 +259,7 @@ Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, 
             const auto bytes_read = archive_read_data(a, buf.data(), buf.size());
             if (bytes_read < 0) {
                 log_write("archive read data failed: %s entry: %s\n", GetErrorString(a).c_str(), raw_name);
+                SetDetail(detail, a);
                 R_THROW(Result_ArchiveReadDataFailed);
             } else if (bytes_read == 0) {
                 break;

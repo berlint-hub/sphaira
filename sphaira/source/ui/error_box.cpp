@@ -230,7 +230,7 @@ auto GetCodeHint(Result rc) -> std::string {
         case Result_ArchiveOpenFailed:
         case Result_ArchiveReadHeaderFailed:
         case Result_ArchiveReadDataFailed:
-            return "The archive is corrupt or uses a compression method that is not supported."_i18n;
+            return "The archive is corrupt, incomplete, or uses a compression method that is not supported."_i18n;
     }
 
     return {};
