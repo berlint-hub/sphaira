@@ -158,13 +158,12 @@ Result ExtractAll(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& in_path, 
     archive_read_support_format_raw(a);
     archive_read_support_format_empty(a);
 
-    // gzip, bzip2, xz/lzma, lz4 and zstd are all built into the portlib.
+    // the filters the devkitPro portlib builds. lz4 and zstd are not in it,
+    // enabling them would leave undefined symbols at link time.
     archive_read_support_filter_gzip(a);
     archive_read_support_filter_bzip2(a);
     archive_read_support_filter_xz(a);
     archive_read_support_filter_lzma(a);
-    archive_read_support_filter_lz4(a);
-    archive_read_support_filter_zstd(a);
     archive_read_support_filter_compress(a);
 
     // the archive is read through sphaira's fs, so this also works from every
