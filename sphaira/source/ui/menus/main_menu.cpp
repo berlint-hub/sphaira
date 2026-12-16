@@ -1,4 +1,5 @@
 #include "ui/menus/main_menu.hpp"
+#include "utils/devoptab.hpp"
 
 #include "ui/sidebar.hpp"
 #include "ui/popup_list.hpp"
@@ -10,14 +11,16 @@
 #include "ui/nvg_util.hpp"
 
 #include "ui/menus/album_menu.hpp"
+#ifdef ENABLE_VIDEO
+#include "ui/menus/media_menu.hpp"
+#endif
 #include "ui/menus/homebrew.hpp"
+#include "ui/menus/groups_menu.hpp"
 #include "ui/menus/filebrowser.hpp"
 #include "ui/menus/irs_menu.hpp"
 #include "ui/menus/themezer.hpp"
 #include "ui/menus/ghdl.hpp"
-#include "ui/menus/usb_menu.hpp"
-#include "ui/menus/ftp_menu.hpp"
-#include "ui/menus/mtp_menu.hpp"
+#include "ui/menus/install_dashboard_base.hpp"
 #include "ui/menus/gc_menu.hpp"
 #include "ui/menus/game_menu.hpp"
 #include "ui/menus/save_menu.hpp"
@@ -34,6 +37,9 @@
 #include "platform.hpp"
 #include "threaded_file_transfer.hpp"
 #include "nacp_compat.hpp"
+#ifdef ENABLE_VIDEO
+#include "video/player.hpp"
+#endif
 
 #include <cstring>
 #include <yyjson.h>
@@ -78,15 +84,6 @@ auto Lower(std::string_view value) -> std::string {
 auto EndsWithCaseInsensitive(std::string_view value, std::string_view suffix) -> bool {
     return value.size() >= suffix.size()
         && !strncasecmp(value.data() + value.size() - suffix.size(), suffix.data(), suffix.size());
-}
-
-auto IsSphairaNacp(const NacpStruct& nacp) -> bool {
-    for (const auto& language : NacpLanguageEntries(nacp)) {
-        if (!strncasecmp(language.name, "sphaira", 7)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 auto ReadNotes(yyjson_val* value) -> std::string {
@@ -326,6 +323,9 @@ const MiscMenuEntry MISC_MENU_ENTRIES[] = {
         "You can move, copy, delete, extract zip, create zip, upload and much more.\n\n"
         "A connected USB/HDD can be opened by mounting it in the advanced options." },
 
+    { .name = "Groups", .title = "Collections", .func = ui::menu::groups::CreateMenu, .flag = MiscMenuFlag_Shortcut, .info =
+        "Create and launch your own collections of applications." },
+
     { .name = "Saves", .title = "Saves", .func = MiscMenuFuncGenerator<ui::menu::save::Menu>, .flag = MiscMenuFlag_Shortcut, .info =
         "View save data for each user. "
         "You can backup and restore saves.\n\n"
@@ -334,6 +334,12 @@ const MiscMenuEntry MISC_MENU_ENTRIES[] = {
     { .name = "Album", .title = "Album", .func = MiscMenuFuncGenerator<ui::menu::album::Menu>, .flag = MiscMenuFlag_Shortcut, .info =
         "Browse the screenshots and clips saved on the console. "
         "Captures can be viewed and deleted from here." },
+
+#ifdef ENABLE_VIDEO
+    { .name = "Media", .title = "Media", .func = MiscMenuFuncGenerator<ui::menu::medialib::Menu>, .flag = MiscMenuFlag_Shortcut, .info =
+        "Your movies and TV shows, with their posters and details. "
+        "Add libraries of folders from the microSD card, a USB drive or a network mount." },
+#endif // ENABLE_VIDEO
 
     { .name = "Themezer", .title = "Themezer", .func = MiscMenuFuncGenerator<ui::menu::themezer::Menu>, .flag = MiscMenuFlag_Shortcut, .info =
         "Download themes from themezer.net. "
@@ -350,19 +356,8 @@ const MiscMenuEntry MISC_MENU_ENTRIES[] = {
         "Internet connection required." },
 #endif // ENABLE_OWNFOIL
 
-#ifdef ENABLE_FTPSRV
-    { .name = "FTP", .title = "FTP Install", .func = MiscMenuFuncGenerator<ui::menu::ftp::Menu>, .flag = MiscMenuFlag_Install, .info =
-        "Install apps via FTP." },
-#endif // ENABLE_FTPSRV
-
-#ifdef ENABLE_LIBHAZE
-    { .name = "MTP", .title = "MTP Install", .func = MiscMenuFuncGenerator<ui::menu::mtp::Menu>, .flag = MiscMenuFlag_Install, .info =
-        "Install apps via MTP." },
-#endif // ENABLE_LIBHAZE
-
-    { .name = "USB", .title = "USB Install", .func = MiscMenuFuncGenerator<ui::menu::usb::Menu>, .flag = MiscMenuFlag_Install, .info =
-        "Install apps via USB.\n\n"
-        "A USB client is required on PC." },
+    { .name = "Install", .title = "Install", .func = MiscMenuFuncGenerator<ui::menu::install::Menu>, .flag = MiscMenuFlag_Install, .info =
+        "Install apps via FTP, MTP or USB." },
 
     { .name = "GameCard", .title = "GameCard", .func = MiscMenuFuncGenerator<ui::menu::gc::Menu>, .flag = MiscMenuFlag_Shortcut, .info =
         "View info on the inserted Game Card (GC). "
@@ -381,8 +376,6 @@ auto IsMenuSupported(const MiscMenuEntry& e) -> bool {
         return false;
     } else if (name == "Themezer") {
         return platform::SupportsThemezer;
-    } else if (name == "USB") {
-        return platform::SupportsUsbInstall;
     } else if (name == "GameCard") {
         return platform::SupportsGameCard;
     } else if (name == "IRS") {
@@ -436,10 +429,14 @@ auto InstallUpdate(ProgressBox* pbox, const std::string url, const std::string v
     }
     R_TRY(pbox->ShouldExitResult());
 
-    // 2. Extract only sphaira.nro from archives. Other release files cannot
-    // write to arbitrary SD-card paths during self-update. sphaira.zip has the
-    // Switch 2 build in its nx2 folder, see build_release.sh.
+    // 2. Extract only sphaira.nro and the video plugin from archives. Other
+    // release files cannot write to arbitrary SD-card paths during self-update.
+    // sphaira.zip has the Switch 2 build in its nx2 folder, see build_release.sh.
     bool found_exe{direct_nro};
+#ifdef ENABLE_VIDEO
+    bool found_plugin{};
+    ON_SCOPE_EXIT(fs.DeleteFile(video::PLUGIN_STAGING));
+#endif
     if (!direct_nro) {
         R_TRY(thread::TransferUnzipAll(pbox, zip_out, &fs, "/", [&](const fs::FsPath& name, fs::FsPath& path) -> bool {
             const bool switch2_build = name.starts_with("nx2/");
@@ -448,6 +445,13 @@ auto InstallUpdate(ProgressBox* pbox, const std::string url, const std::string v
                 found_exe = true;
                 return true;
             }
+#ifdef ENABLE_VIDEO
+            if (name.s == video::PLUGIN_ZIP_NAME) {
+                path = video::PLUGIN_STAGING;
+                found_plugin = true;
+                return true;
+            }
+#endif
             return false;
         }));
     }
@@ -457,7 +461,7 @@ auto InstallUpdate(ProgressBox* pbox, const std::string url, const std::string v
     // 3. Validate the embedded NACP and expected release version.
     NacpStruct staged_nacp{};
     R_UNLESS(R_SUCCEEDED(nro_get_nacp(staged_nro, staged_nacp)), Result_MainDownloadedUpdateInvalid);
-    R_UNLESS(IsSphairaNacp(staged_nacp), Result_MainDownloadedUpdateInvalid);
+    R_UNLESS(nro_is_sphaira(staged_nacp), Result_MainDownloadedUpdateInvalid);
     const auto expected_version = App::GetVersionFromString(version.c_str());
     const auto staged_version = App::GetVersionFromString(staged_nacp.display_version);
     R_UNLESS(staged_version && (!expected_version || staged_version == expected_version), Result_MainDownloadedUpdateInvalid);
@@ -487,7 +491,7 @@ auto InstallUpdate(ProgressBox* pbox, const std::string url, const std::string v
     const auto installed_version = R_SUCCEEDED(installed_nacp_result)
         ? App::GetVersionFromString(installed_nacp.display_version)
         : 0;
-    if (R_FAILED(installed_nacp_result) || !IsSphairaNacp(installed_nacp) || installed_version != staged_version) {
+    if (R_FAILED(installed_nacp_result) || !nro_is_sphaira(installed_nacp) || installed_version != staged_version) {
         log_write("[UPD] installed update failed verification, restoring backup\n");
         const auto restore_result = pbox->CopyFile(&fs, backup_nro, exe_path);
         if (R_FAILED(restore_result)) {
@@ -497,6 +501,15 @@ auto InstallUpdate(ProgressBox* pbox, const std::string url, const std::string v
     }
     fs.DeleteFile(backup_nro);
 
+#ifdef ENABLE_VIDEO
+    // the player offers to download it if this fails.
+    if (found_plugin) {
+        if (const auto rc = video::InstallPlugin(true); R_FAILED(rc)) {
+            log_write("[UPD] failed to install the video plugin: 0x%X\n", R_VALUE(rc));
+        }
+    }
+#endif
+
     // 5. Update known secondary installations, but only when their NACP
     // identifies them as Sphaira and they are built for this console.
     for (const auto& path : SPHAIRA_PATHS) {
@@ -505,7 +518,7 @@ auto InstallUpdate(ProgressBox* pbox, const std::string url, const std::string v
         }
         NacpStruct nacp{};
         if (R_SUCCEEDED(nro_get_nacp(path, nacp))) {
-            if (IsSphairaNacp(nacp) && nro_is_native(path)) {
+            if (nro_is_sphaira(nacp) && nro_is_native(path)) {
                 pbox->NewTransfer(path);
                 const auto secondary_result = pbox->CopyFile(&fs, staged_nro, path);
                 if (R_FAILED(secondary_result)) {
@@ -662,7 +675,7 @@ MainMenu::MainMenu() {
 
                 menus_info += "- " + i18n::get(e.title) + "\n";
             }
-            menus_info += "\nYou can change the left/right menu in the Advanced Options."_i18n;
+            menus_info += "\nYou can change the left/right menu in the Theme Options."_i18n;
 
             options->Add<SidebarEntryCallback>("Menus"_i18n, [](){
                 App::DisplayMenuOptions();
@@ -693,6 +706,13 @@ MainMenu::MainMenu() {
                     App::DisplayHddOptions();
                 },  "Enable / modify the HDD mount options."_i18n);
 #endif // ENABLE_LIBUSBHSFS
+
+                options->Add<SidebarEntryCallback>("Mounts"_i18n, [](){
+                    devoptab::DisplayDevoptabSideBar();
+                },  i18n::get("mount_options_info",
+                        "Create, modify, delete network mounts (HTTP, FTP, SFTP, SMB, NFS).\n"
+                        "Mount options only require a URL and Name be set, with other fields being optional, such as port, user, pass etc.\n\n"
+                        "Any changes made will require restarting Sphaira to take effect."));
 
                 options->Add<SidebarEntryBool>("NXlink"_i18n, App::GetNxlinkEnable(), [](bool& enable){
                     App::SetNxlinkEnable(enable);
@@ -922,6 +942,14 @@ void MainMenu::StartUpdateInstall() {
 
 void MainMenu::Update(Controller* controller, TouchInfo* touch) {
     m_current_menu->Update(controller, touch);
+}
+
+void MainMenu::UpdateBackground() {
+    for (auto* menu : {m_left_menu.get(), m_centre_menu.get(), m_right_menu.get()}) {
+        if (menu && !menu->ShouldPop()) {
+            menu->UpdateBackground();
+        }
+    }
 }
 
 void MainMenu::Draw(NVGcontext* vg, Theme* theme) {

@@ -7,14 +7,31 @@ the NRO the same homebrew ABI as hbl (r0 = the ConfigEntry list,
 r1 = 0xFFFFFFFF) and reads the same romfs files: `nextNroPath`, `nextArgv`,
 `returnNroPath` and `returnArgv`.
 
-sphaira also starts 32-bit NROs through it from its own forwarder: for one
-start, hbl32 is that title's `atmosphere/contents/<id>/exefs.nsp`, and
-`sdmc:/switch/hbl32/next/<id>.cfg` names the NRO (its path, its argv, then
-`restart`). sphaira writes the override as `next/<id>.nsp` first, then the
-cfg, and only then renames the first to `exefs.nsp` (a rename never replaces
-one that is there). hbl32 removes both, the override first, before loading the
-NRO, and when the NRO exits it starts the title again, which is sphaira's
-forwarder once more.
+sphaira also starts 32-bit NROs through it, from its own forwarder (in one of
+two ways) or over a game.
+
+On 5.0.0 and later, sphaira's forwarder has hbl32 as two more programs of the
+title: program index 1 with 3 cores and 2 with 4 (a program's id is the
+forwarder's + its index). sphaira starts one with `ExecuteProgram`, with the
+NRO's path and argv in the applet manager's user channel (a line each), and when
+the NRO exits, hbl32 starts the first program, sphaira, the same way. Nothing is
+written to the SD card. `hbl32Program` in the forwarder's romfs has the version
+of what was installed (`HBL32_PROGRAM_VERSION` in `sphaira/source/owo.cpp`: raise
+it when launches need a newer hbl32 than the forwarders have).
+
+Otherwise (a forwarder made before that), for one start, hbl32 is that title's
+`atmosphere/contents/<id>/exefs.nsp`, and `sdmc:/switch/hbl32/next/<id>.cfg`
+names the NRO (its path, its argv, then `restart`). sphaira writes the override
+as `next/<id>.nsp` first, then the cfg, and only then renames the first to
+`exefs.nsp` (a rename never replaces one that is there). hbl32 removes both, the
+override first, before loading the NRO, and when the NRO exits it starts the
+title again, which is sphaira's forwarder once more.
+
+Opened by holding R on a game (title override), with no forwarder, sphaira uses
+that second way over the game, with `home` as the cfg's third line. hbl32 ends
+when the NRO exits, back to the HOME Menu, and the game starts as itself the next
+time. sphaira leaves a game that has an ExeFS mod alone (`exefs.nsp`, or files in
+`exefs`, which Atmosphère would use over hbl32's).
 
 ## Building
 

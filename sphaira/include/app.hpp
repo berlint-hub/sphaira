@@ -21,6 +21,12 @@
 #include <optional>
 #include <utility>
 
+namespace sphaira::video {
+
+struct RenderTarget;
+
+} // namespace sphaira::video
+
 namespace sphaira {
 
 using SoundEffect = audio::SoundEffect;
@@ -50,7 +56,12 @@ public:
 
     static void Exit();
     static void ExitRestart();
+    static void WaitForGraphicsIdle();
     static auto GetVg() -> NVGcontext*;
+    static void RequestActiveFrame();
+#ifdef ENABLE_VIDEO
+    static auto GetRenderTarget() -> video::RenderTarget;
+#endif
 
     static void Push(std::unique_ptr<ui::Widget>&&);
 
@@ -98,6 +109,7 @@ public:
     static auto GetHddShowSystemFiles() -> bool;
     static auto GetHddIgnoreHibernation() -> bool;
     static auto GetLogEnable() -> bool;
+    static auto GetKeepAwakeEnable() -> bool;
     static auto GetReplaceHbmenuEnable() -> bool;
     static auto GetInstallEnable() -> bool;
     static auto GetInstallSysmmcEnable() -> bool;
@@ -122,6 +134,7 @@ public:
     // (and the ntfs specific ones in particular) take effect right away.
     static void RemountHdd();
     static void SetLogEnable(bool enable);
+    static void SetKeepAwakeEnable(bool enable);
     static void SetReplaceHbmenuEnable(bool enable);
     static void SetInstallSysmmcEnable(bool enable);
     static void SetInstallEmummcEnable(bool enable);
@@ -134,6 +147,9 @@ public:
 
     static auto Install(OwoConfig& config) -> Result;
     static auto Install(ui::ProgressBox* pbox, OwoConfig& config) -> Result;
+    static auto Install(ui::ProgressBox* pbox, OwoConfig& config, NcmStorageId storage_id) -> Result;
+    // saves the forwarder as an nsp instead of installing it.
+    static void SaveForwarder(const OwoConfig& config);
 
     static void PlaySoundEffect(SoundEffect effect);
 
@@ -225,17 +241,11 @@ public:
         ON_SCOPE_EXIT(mutexUnlock(&mutex));
 
         if (enable) {
-            appletSetAutoSleepDisabled(true);
             ref_count++;
-        } else {
-            if (ref_count) {
-                ref_count--;
-            }
-
-            if (!ref_count) {
-                appletSetAutoSleepDisabled(false);
-            }
+        } else if (ref_count) {
+            ref_count--;
         }
+        appletSetAutoSleepDisabled(ref_count || GetKeepAwakeEnable());
     }
 
     static void SetBoostMode(bool enable, bool force = false);
@@ -304,6 +314,7 @@ public:
     Theme m_theme{};
     fs::FsPath theme_path{};
     s64 m_theme_index{};
+    bool m_theme_entries_scanned{};
 
     AmsEmummcPaths m_emummc_paths{};
     bool m_quit{};
@@ -319,12 +330,15 @@ public:
     option::OptionBool m_hdd_ignore_hibernation{INI_SECTION, "hdd_ignore_hibernation", false};
 
     option::OptionBool m_log_enabled{INI_SECTION, "log_enabled", false};
+    option::OptionBool m_keep_awake{INI_SECTION, "keep_awake", false};
     option::OptionBool m_replace_hbmenu{INI_SECTION, "replace_hbmenu", false};
     option::OptionString m_default_music{INI_SECTION, "default_music", "/config/sphaira/themes/default_music.bfstm"};
     option::OptionString m_theme_path{INI_SECTION, "theme", DEFAULT_THEME_PATH};
     option::OptionBool m_theme_music{INI_SECTION, "theme_music", true};
     option::OptionBool m_show_ip_addr{INI_SECTION, "show_ip_addr", true};
     option::OptionBool m_show_abi_warning{"homebrew", "show_abi_warning", true};
+    // the HBL32_PROGRAM_VERSION that updating the forwarder was last declined for.
+    option::OptionLong m_forwarder_update_declined{INI_SECTION, "forwarder_update_declined", 0};
     option::OptionLong m_language{INI_SECTION, "language", 0}; // auto
     option::OptionString m_center_menu{INI_SECTION, "center_side_menu", "Homebrew"};
     option::OptionString m_left_menu{INI_SECTION, "left_side_menu", "FileBrowser"};
@@ -404,12 +418,20 @@ public:
 
     std::shared_ptr<fs::FsNativeSd> m_fs{};
     audio::SongID m_background_music{};
+    // while the player is open, or plays in the background.
+    bool m_background_music_paused{};
 
 #ifdef USE_NVJPG
     nj::Decoder m_decoder;
 #endif
 
     double m_delta_time{};
+    bool m_active_frame{true};
+    u64 m_last_active_ns{};
+    bool m_idle_skip_next{};
+    u64 m_last_tex_mutations{};
+    bool m_bg_cleared{};
+    bool m_skip_base_bg{};
 
     static constexpr const char* INSTALL_DEPENDS_STR =
         "Installing is disabled.\n\n"
@@ -426,6 +448,9 @@ private: // from nanovg decko3d example by adubbz
     std::optional<CMemPool> pool_code;
     std::optional<CMemPool> pool_data;
     dk::UniqueCmdBuf cmdbuf;
+    CMemPool::Handle cmdmem;
+    dk::UniqueCmdBuf render_cmdbuf;
+    CMemPool::Handle render_cmdmem;
     CMemPool::Handle depthBuffer_mem;
     CMemPool::Handle framebuffers_mem[NumFramebuffers];
     dk::Image depthBuffer;

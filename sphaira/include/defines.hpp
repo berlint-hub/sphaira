@@ -234,6 +234,8 @@ enum FsError {
     FsError_UsableSpaceNotEnoughMmcUser = 0x4A02,
     FsError_UsableSpaceNotEnoughMmcSystem = 0x4C02,
     FsError_UsableSpaceNotEnoughSdCard = 0x4E02,
+    // the nca is not signed by Nintendo.
+    FsError_RomNcaHeaderSignature1VerificationFailed = 0x1FB402,
     FsError_UnsupportedSdkVersion = 0x6402,
     FsError_MountNameAlreadyExists = 0x7802,
     FsError_PartitionNotFound = 0x7D202,
@@ -488,12 +490,19 @@ enum OsError {
     OsError_ResultInternalError = 0x7FE03,
 };
 
+enum EsError {
+    // importing a ticket that is not signed by Nintendo, without patches for es.
+    EsError_TicketRejected = 0x291,
+};
+
 enum NcmError {
     NcmError_ContentNotFound = 0xA05,
     NcmError_ContentMetaNotFound = 0xE05,
     NcmError_UnknownStorage = 0x1805,
     NcmError_InvalidContentMetaDatabase = 0xDC05,
     NcmError_WriteToReadOnlyContentStorage = 0x17C05,
+    NcmError_SdCardContentStorageNotActive = 0x1FC05,
+    NcmError_SdCardContentMetaDatabaseNotActive = 0x21005,
 };
 
 enum class SphairaResult : Result {
@@ -709,17 +718,26 @@ enum class SphairaResult : Result {
     Exefs32BadNpdm,
     // zstd ran out of memory or frame window exceeded limit while decompressing ncz.
     YatiNczZstdOutOfMemory,
-    // a 32-bit nro starts through a restart of sphaira's forwarder (see
-    // prepare_32bit_launch), which needs sphaira started from it.
+    // a 32-bit nro starts through a restart of sphaira's forwarder or of a game
+    // (see prepare_32bit_launch), which needs sphaira opened from one of them.
     Nro32NeedsForwarder,
-    // the forwarder's title already has an exefs override.
+    // the title already has an exefs override (or, a game, an exefs mod).
     Nro32OverrideExists,
-
     // libarchive, used to extract 7zip archives.
     ArchiveNewFailed,
     ArchiveOpenFailed,
     ArchiveReadHeaderFailed,
     ArchiveReadDataFailed,
+    // the homebrew loader does not let us load code.
+    PluginUnsupported,
+    PluginInvalid,
+    // made for another version of sphaira.
+    PluginWrongVersion,
+    PluginFailedToDownload,
+
+    TextFileTooLarge,
+
+    EsTicketNotFound,
 };
 
 #define MAKE_SPHAIRA_RESULT_ENUM(x) Result_##x =  MAKERESULT(Module_Sphaira, (Result)SphairaResult::x)
@@ -901,6 +919,12 @@ enum : Result {
     MAKE_SPHAIRA_RESULT_ENUM(ArchiveOpenFailed),
     MAKE_SPHAIRA_RESULT_ENUM(ArchiveReadHeaderFailed),
     MAKE_SPHAIRA_RESULT_ENUM(ArchiveReadDataFailed),
+    MAKE_SPHAIRA_RESULT_ENUM(PluginUnsupported),
+    MAKE_SPHAIRA_RESULT_ENUM(PluginInvalid),
+    MAKE_SPHAIRA_RESULT_ENUM(PluginWrongVersion),
+    MAKE_SPHAIRA_RESULT_ENUM(PluginFailedToDownload),
+    MAKE_SPHAIRA_RESULT_ENUM(TextFileTooLarge),
+    MAKE_SPHAIRA_RESULT_ENUM(EsTicketNotFound),
 };
 
 #undef MAKE_SPHAIRA_RESULT_ENUM

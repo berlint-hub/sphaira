@@ -7,6 +7,8 @@
 #include "fs.hpp"
 #include "option.hpp"
 #include <span>
+#include <optional>
+#include <string>
 
 namespace sphaira::ui::menu::appstore {
 
@@ -214,6 +216,8 @@ private:
     void SwitchStore(s64 index);
     void StartStoreDownload();
     void DownloadCatalogIncludes(u64 generation, const fs::FsPath& store_cache, const std::vector<std::string>& urls);
+    // true if there was one to read.
+    auto ReadCatalog() -> bool;
     void OnCatalogReady();
 
 private:
@@ -224,6 +228,8 @@ private:
     std::vector<EntryMini> m_entries_index_author{};
     std::vector<EntryMini> m_entries_index_search{};
     std::span<EntryMini> m_entries_current{};
+    std::vector<EntryMini> m_visible_icons{};
+    std::vector<EntryMini> m_previous_visible_icons{};
 
     option::OptionLong m_filter{INI_SECTION, "filter", Filter::Filter_All};
     option::OptionLong m_sort{INI_SECTION, "sort", SortType::SortType_Updated};
@@ -252,6 +258,14 @@ private:
     s64 m_active_store{};
     fs::FsPath m_repo_path{};
     u64 m_store_generation{};
+
+    // a downloaded catalog, read once the store is opened.
+    struct CatalogPending {
+        u64 generation;
+        std::string repo_url;
+        fs::FsPath store_cache;
+    };
+    std::optional<CatalogPending> m_catalog_pending{};
 };
 
 } // namespace sphaira::ui::menu::appstore

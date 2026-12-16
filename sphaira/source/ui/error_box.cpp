@@ -198,11 +198,16 @@ auto GetCodeMessage(Result rc) -> const char* {
         case Result_YatiNczZstdOutOfMemory: return "SphairaError_YatiNczZstdOutOfMemory";
         case Result_Nro32NeedsForwarder: return "SphairaError_Nro32NeedsForwarder";
         case Result_Nro32OverrideExists: return "SphairaError_Nro32OverrideExists";
-
         case Result_ArchiveNewFailed: return "SphairaError_ArchiveNewFailed";
         case Result_ArchiveOpenFailed: return "SphairaError_ArchiveOpenFailed";
         case Result_ArchiveReadHeaderFailed: return "SphairaError_ArchiveReadHeaderFailed";
         case Result_ArchiveReadDataFailed: return "SphairaError_ArchiveReadDataFailed";
+        case Result_PluginUnsupported: return "SphairaError_PluginUnsupported";
+        case Result_PluginInvalid: return "SphairaError_PluginInvalid";
+        case Result_PluginWrongVersion: return "SphairaError_PluginWrongVersion";
+        case Result_PluginFailedToDownload: return "SphairaError_PluginFailedToDownload";
+        case Result_TextFileTooLarge: return "SphairaError_TextFileTooLarge";
+        case Result_EsTicketNotFound: return "SphairaError_EsTicketNotFound";
     }
 
     return "";
@@ -216,6 +221,16 @@ auto GetCodeHint(Result rc) -> std::string {
         case FsError_UsableSpaceNotEnoughMmcUser:
         case FsError_UsableSpaceNotEnoughMmcSystem:
             return "Not enough free space on the install location. Free up space or change the install location."_i18n;
+
+        case FsError_RomNcaHeaderSignature1VerificationFailed:
+            return "The console refused this file: it is not signed by Nintendo, and the signature patches are missing."_i18n;
+
+        case EsError_TicketRejected:
+            return "The console refused the ticket: the signature patches (ES) are missing."_i18n;
+
+        case NcmError_SdCardContentStorageNotActive:
+        case NcmError_SdCardContentMetaDatabaseNotActive:
+            return "The console can't use the microSD card for games right now. Restart the console, or set Install location to System memory."_i18n;
 
         case Result_KeyMissingNcaKeyArea:
         case Result_KeyMissingTitleKek:
@@ -232,8 +247,17 @@ auto GetCodeHint(Result rc) -> std::string {
             }
             return "Not enough memory to decompress this NCZ. It may use a compression window that is too large."_i18n;
 
+        case Result_Nro32NeedsForwarder:
+            return "32-bit homebrew needs Sphaira opened by holding R on a game, or from its own forwarder."_i18n;
+
+        case Result_Nro32OverrideExists:
+            return "The title Sphaira was opened from has an ExeFS mod. Open Sphaira from another one."_i18n;
+
         case Result_GcEmptyGamecard:
             return "No game card was found. Make sure it is inserted correctly."_i18n;
+
+        case Result_EsTicketNotFound:
+            return "The ticket was not found. For an update or DLC on a game card, select the game once in the HOME Menu and try again."_i18n;
 
         case FsError_TargetLocked:
             return "The file or folder is in use. Close any running software, turn off FTP / MTP, or restart the console."_i18n;

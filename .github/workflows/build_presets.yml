@@ -61,6 +61,9 @@ jobs:
 
     - name: Configure CMake
       run: cmake --preset ${{ matrix.preset }}
+      env:
+        # the media library's TMDb key, empty for pull requests from forks.
+        TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
 
     - name: Build
       run: cmake --build --preset ${{ matrix.preset }} --parallel $(nproc)
@@ -70,7 +73,9 @@ jobs:
       uses: actions/upload-artifact@master
       with:
         name: sphaira-${{ matrix.preset }}
-        path: build/${{ matrix.preset }}/sphaira.nro
+        path: |
+          build/${{ matrix.preset }}/sphaira.nro
+          build/${{ matrix.preset }}/sphaira_video.plugin
 
   # without uam2, the prebuilt shaders in assets/switch2/shaders are used.
   build-switch2:

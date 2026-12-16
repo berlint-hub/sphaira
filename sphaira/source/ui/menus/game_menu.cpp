@@ -242,6 +242,30 @@ auto GetGameCardAppIds() -> std::vector<u64> {
     return out;
 }
 
+// reads a ticket from the inserted game card, the console only has it once the
+// game was selected in the HOME Menu.
+Result GetGameCardTicketAndCertificate(const FsRightsId& rights_id, std::vector<u8>& tik_out, std::vector<u8>& cert_out) {
+    FsDeviceOperator dev_op;
+    R_TRY(fsOpenDeviceOperator(&dev_op));
+    ON_SCOPE_EXIT(fsDeviceOperatorClose(&dev_op));
+
+    // the first attempts fail if the card was last opened as a storage.
+    std::unique_ptr<fs::FsNativeGameCard> fs;
+    for (u32 i = 0; i < 8; i++) {
+        FsGameCardHandle handle;
+        R_TRY(fsDeviceOperatorGetGameCardHandle(&dev_op, &handle));
+        fs = std::make_unique<fs::FsNativeGameCard>(&handle, FsGameCardPartition_Secure);
+        if (R_SUCCEEDED(fs->GetFsOpenResult())) {
+            break;
+        }
+    }
+    R_TRY(fs->GetFsOpenResult());
+
+    const auto name = std::string{"/"} + utils::hexIdToStr(rights_id).str;
+    R_TRY(fs->read_entire_file(name + ".tik", tik_out));
+    return fs->read_entire_file(name + ".cert", cert_out);
+}
+
 void LoadGameCardState(Entry& e, std::span<const u64> gc_app_ids) {
     e.gc_inserted = std::ranges::find(gc_app_ids, e.app_id) != gc_app_ids.end();
 }
@@ -259,31 +283,6 @@ void LoadContentState(Entry& e, std::span<const u64> gc_app_ids) {
 
     LoadGameCardState(e, gc_app_ids);
     e.content_loaded = true;
-}
-
-void LaunchEntry(const Entry& e) {
-    // asked again rather than trusting the scan, the game may have been
-    // reinstalled or its card inserted since.
-    auto state = e;
-    LoadContentState(state, GetGameCardAppIds());
-
-    const char* reason{};
-    if (state.IsArchived()) {
-        reason = "This game is archived, it must be reinstalled before it can be played.";
-    } else if (state.IsGameCard() && !state.gc_inserted) {
-        reason = "Insert the game card to play this game.";
-    }
-
-    if (reason) {
-        App::Push<OptionBox>(
-            std::string(e.GetName()) + "\n\n" + i18n::get(reason),
-            "OK"_i18n, [](auto){}, e.image
-        );
-        return;
-    }
-
-    const auto rc = appletRequestLaunchApplication(e.app_id, nullptr);
-    Notify(rc, "Failed to launch application"_i18n);
 }
 
 Result CreateSave(u64 app_id, AccountUid uid) {
@@ -314,6 +313,32 @@ Result CreateSave(u64 app_id, AccountUid uid) {
 }
 
 } // namespace
+
+void LaunchEntry(const Entry& e) {
+    // asked again rather than trusting the scan, the game may have been
+    // reinstalled or its card inserted since.
+    auto state = e;
+    LoadContentState(state, GetGameCardAppIds());
+
+    const char* reason{};
+    if (state.IsArchived()) {
+        reason = "This game is archived, it must be reinstalled before it can be played.";
+    } else if (state.IsGameCard() && !state.gc_inserted) {
+        reason = "Insert the game card to play this game.";
+    }
+
+    if (reason) {
+        App::Push<OptionBox>(
+            std::string(e.GetName()) + "\n\n" + i18n::get(reason),
+            "OK"_i18n, [](auto){}, e.image
+        );
+        return;
+    }
+
+    const auto rc = appletRequestLaunchApplication(e.app_id, nullptr);
+    Notify(rc, "Failed to launch application"_i18n);
+}
+
 
 struct PlaytimeWorker {
     struct Job {
@@ -1268,6 +1293,10 @@ void Menu::Sort() {
     if (order == OrderType_Ascending) {
         std::ranges::reverse(m_entries);
     }
+    // the inserted game card is always first.
+    std::ranges::stable_partition(m_entries, [this](const auto& e) {
+        return std::ranges::contains(m_gc_app_ids, e.app_id);
+    });
     m_is_reversed = order == OrderType_Ascending;
 }
 
@@ -1679,6 +1708,7 @@ void Menu::RefreshGameCard() {
     for (auto& e : m_entries) {
         LoadGameCardState(e, m_gc_app_ids);
     }
+    SortAndFindLastFile(false);
 }
 
 void DependsArchive(SidebarEntryBase* archive, const Entry& e) {
@@ -2001,9 +2031,7 @@ Result BuildNspEntry(const Entry& e, std::string_view export_name, const Content
         char nca_name[64];
         std::snprintf(nca_name, sizeof(nca_name), "%s%s", utils::hexIdToStr(e.content_id).str, e.content_type == NcmContentType_Meta ? ".cnmt.nca" : ".nca");
 
-        u64 size;
-        ncmContentInfoSizeToU64(std::addressof(e), std::addressof(size));
-
+        const auto size = ncm::GetContentSize(&title::GetNcmCs(info.status.storageID), e);
         out.collections.emplace_back(nca_name, offset, size);
         offset += size;
     }
@@ -2017,7 +2045,10 @@ Result BuildNspEntry(const Entry& e, std::string_view export_name, const Content
 
         // todo: fetch array of tickets to know where the ticket is stored.
         if (R_FAILED(es::GetCommonTicketAndCertificate(rights_id, entry.tik_data, entry.cert_data))) {
-            R_TRY(es::GetPersonalisedTicketAndCertificate(rights_id, entry.tik_data, entry.cert_data));
+            if (info.status.storageID != NcmStorageId_GameCard ||
+                R_FAILED(GetGameCardTicketAndCertificate(rights_id, entry.tik_data, entry.cert_data))) {
+                R_TRY(es::GetPersonalisedTicketAndCertificate(rights_id, entry.tik_data, entry.cert_data));
+            }
         }
 
         // patch fake ticket / convert personalised to common if needed.

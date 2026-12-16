@@ -7,6 +7,14 @@
 
 #include "ui/menus/album_menu.hpp"
 #include "ui/menus/main_menu.hpp"
+#include "ui/menus/media_player.hpp"
+#ifdef ENABLE_VIDEO
+#include "media/library.hpp"
+#endif
+#ifdef ENABLE_VIDEO
+#include "video/renderer.hpp"
+#include "video/player.hpp"
+#endif
 
 #include "app.hpp"
 #include "log.hpp"
@@ -615,8 +623,11 @@ void App::Loop() {
     constexpr double max_delta    = 1000.0 / 15.0;  // 15  fps
     constexpr double target_delta = 1000.0 / 60.0;  // 60  fps
 
+    constexpr u64 idle_grace_ns = 500'000'000; // 500ms at 60 FPS after last activity
+
     u64 start = armTicksToNs(armGetSystemTick());
     m_delta_time = 1.0;
+    m_last_active_ns = start;
 
     while (!m_quit && appletMainLoop()) {
         if (m_widgets.empty()) {
@@ -629,6 +640,7 @@ void App::Loop() {
         // fire all events in in a 3ms timeslice
         TimeStamp ts_event;
         const u64 event_timeout = 3;
+        bool had_events = false;
 
         // limit events to a max per frame in order to not block for too long.
         while (true) {
@@ -641,6 +653,7 @@ void App::Loop() {
             if (!event.has_value()) {
                 break;
             }
+            had_events = true;
 
             std::visit([this](auto&& arg){
                 using T = std::decay_t<decltype(arg)>;
@@ -694,6 +707,7 @@ void App::Loop() {
             }, event.value());
         }
 
+        bool fb_resized = false;
         const auto fb = GetFrameBufferSize();
         if (fb.size.x != s_width || fb.size.y != s_height) {
             s_width = fb.size.x;
@@ -702,11 +716,56 @@ void App::Loop() {
             this->destroyFramebufferResources();
             this->createFramebufferResources();
             renderer->UpdateViewSize(s_width, s_height);
+            fb_resized = true;
         }
 
         this->Poll();
         this->Update();
-        this->Draw();
+
+        if (App::IsScreenToggleEnabled() && App::IsScreenDisabled()) {
+            svcSleepThread(16'000'000);
+        } else {
+            bool is_active = had_events || fb_resized || m_active_frame
+                || m_controller.m_kdown || m_controller.m_kheld || m_controller.m_kup
+                || m_touch_info.is_touching || m_touch_info.is_clicked || m_touch_info.is_scroll || m_touch_info.is_end
+                || m_notif_manager.HasEntries();
+#ifdef ENABLE_OWNFOIL
+            if (!is_active && ui::InstallQueue::Get().IsBusy()) {
+                is_active = true;
+            }
+#endif
+#if defined(__SWITCH2__)
+            if (!is_active && IsJoyConMouseShown()) {
+                is_active = true;
+            }
+#endif
+
+            const u64 frame_now_ns = armTicksToNs(armGetSystemTick());
+            if (is_active) {
+                m_last_active_ns = frame_now_ns;
+                m_idle_skip_next = false;
+            }
+
+            const bool is_idle = !is_active && (frame_now_ns - m_last_active_ns >= idle_grace_ns);
+            if (is_idle && m_idle_skip_next) {
+                m_idle_skip_next = false;
+                svcSleepThread(16'000'000);
+            } else {
+                if (is_idle) {
+                    m_idle_skip_next = true;
+                }
+                m_active_frame = false;
+                this->Draw();
+
+                const auto tex_mutations = this->renderer->GetTextureMutations();
+                if (tex_mutations != m_last_tex_mutations) {
+                    m_last_tex_mutations = tex_mutations;
+                    m_active_frame = true;
+                    m_last_active_ns = armTicksToNs(armGetSystemTick());
+                    m_idle_skip_next = false;
+                }
+            }
+        }
 
         // check how long this frame took.
         const u64 now = armTicksToNs(armGetSystemTick());
@@ -741,6 +800,7 @@ auto App::Push(std::unique_ptr<ui::Widget>&& widget) -> void {
 
     log_write("doing focus gained\n");
     g_app->m_widgets.emplace_back(std::forward<decltype(widget)>(widget))->OnFocusGained();
+    g_app->m_active_frame = true;
     log_write("did it\n");
 }
 
@@ -763,6 +823,7 @@ auto App::Detach(const ui::Widget* widget) -> std::unique_ptr<ui::Widget> {
         widgets.back()->OnFocusGained();
     }
 
+    g_app->m_active_frame = true;
     return out;
 }
 
@@ -837,15 +898,18 @@ Result App::PushErrorBox(Result rc, const std::string& message, const std::strin
 }
 
 auto App::GetThemeMetaList() -> std::span<ThemeMeta> {
+    g_app->ScanThemeEntries();
     return g_app->m_theme_meta_entries;
 }
 
 void App::SetTheme(s64 theme_index) {
+    g_app->ScanThemeEntries();
     g_app->LoadTheme(g_app->m_theme_meta_entries[theme_index]);
     g_app->m_theme_index = theme_index;
 }
 
 auto App::GetThemeIndex() -> s64 {
+    g_app->ScanThemeEntries();
     return g_app->m_theme_index;
 }
 
@@ -887,6 +951,10 @@ auto App::GetHddIgnoreHibernation() -> bool {
 
 auto App::GetLogEnable() -> bool {
     return g_app->m_log_enabled.Get();
+}
+
+auto App::GetKeepAwakeEnable() -> bool {
+    return g_app->m_keep_awake.Get();
 }
 
 auto App::GetReplaceHbmenuEnable() -> bool {
@@ -1017,6 +1085,13 @@ void App::SetLogEnable(bool enable) {
             log_file_exit();
         }
     }
+}
+
+void App::SetKeepAwakeEnable(bool enable) {
+    g_app->m_keep_awake.Set(enable);
+    // applies it, whatever else keeps the console awake.
+    App::SetAutoSleepDisabled(true);
+    App::SetAutoSleepDisabled(false);
 }
 
 void App::SetReplaceHbmenuEnable(bool enable) {
@@ -1210,6 +1285,10 @@ auto App::Install(OwoConfig& config) -> Result {
 }
 
 auto App::Install(ui::ProgressBox* pbox, OwoConfig& config) -> Result {
+    return Install(pbox, config, GetInstallSdEnable() ? NcmStorageId_SdCard : NcmStorageId_BuiltInUser);
+}
+
+static void PrepareForwarder(OwoConfig& config, fs::Fs* fs) {
     config.nro_path = nro_add_arg_file(config.nro_path);
     if (config.icon.empty()) {
         config.icon.assign(std::begin(DEFAULT_IMAGE_DATA), std::end(DEFAULT_IMAGE_DATA));
@@ -1217,14 +1296,32 @@ auto App::Install(ui::ProgressBox* pbox, OwoConfig& config) -> Result {
     config.icon = GetNroIcon(config.icon);
 
     if (config.logo.empty()) {
-        g_app->m_fs->read_entire_file("/config/sphaira/logo/NintendoLogo.png", config.logo);
+        fs->read_entire_file("/config/sphaira/logo/NintendoLogo.png", config.logo);
     }
 
     if (config.gif.empty()) {
-        g_app->m_fs->read_entire_file("/config/sphaira/logo/StartupMovie.gif", config.gif);
+        fs->read_entire_file("/config/sphaira/logo/StartupMovie.gif", config.gif);
     }
+}
 
-    return install_forwarder(pbox, config, GetInstallSdEnable() ? NcmStorageId_SdCard : NcmStorageId_BuiltInUser);
+auto App::Install(ui::ProgressBox* pbox, OwoConfig& config, NcmStorageId storage_id) -> Result {
+    PrepareForwarder(config, g_app->m_fs.get());
+    return install_forwarder(pbox, config, storage_id);
+}
+
+void App::SaveForwarder(const OwoConfig& config) {
+    const auto path = std::make_shared<fs::FsPath>();
+    App::Push<ui::ProgressBox>(0, "Saving Forwarder"_i18n, config.name, [config = config, path](auto pbox) mutable -> Result {
+        PrepareForwarder(config, g_app->m_fs.get());
+        return save_forwarder(pbox, config, *path);
+    }, [path](Result rc){
+        App::PushErrorBox(rc, "Failed to save forwarder"_i18n);
+
+        if (R_SUCCEEDED(rc)) {
+            App::PlaySoundEffect(SoundEffect::Install);
+            App::Notify("Saved to "_i18n + path->toString());
+        }
+    });
 }
 
 auto App::IsEmummc() -> bool {
@@ -1473,6 +1570,7 @@ void App::Update() {
     const bool has_wake_input = m_controller.m_kdown || m_touch_info.is_touching || m_touch_info.is_clicked;
     if (has_wake_input && App::IsScreenToggleEnabled() && App::IsScreenDisabled()) {
         App::SetScreenDisabled(false);
+        m_active_frame = true;
 
         // The input which wakes the display must not activate the hidden UI.
         m_controller.Reset();
@@ -1504,11 +1602,19 @@ void App::Update() {
 
     if (!m_widgets.empty() && popped_at_least1) {
         m_widgets.back()->OnFocusGained();
+        m_active_frame = true;
+    }
+
+    for (const auto& widget : m_widgets) {
+        if (!widget->ShouldPop()) {
+            widget->UpdateBackground();
+        }
     }
 
 #ifdef ENABLE_OWNFOIL
     ui::InstallQueue::Get().Update();
 #endif
+    ui::menu::mediaplayer::UpdateBackground();
 }
 
 void App::Draw() {
@@ -1530,12 +1636,16 @@ void App::Draw() {
 
     // reverse itr so loop backwards to go forwarders.
     if (menu_it != m_widgets.rend()) {
+        (*menu_it)->DrawBackground();
+
         for (auto it = menu_it; ; it--) {
             const auto& p = *it;
 
             // draw everything not hidden on top of the menu.
             if (!p->IsHidden()) {
+                m_skip_base_bg = m_bg_cleared && (it == menu_it);
                 p->Draw(vg, &m_theme);
+                m_skip_base_bg = false;
             }
 
             if (it == m_widgets.rbegin()) {
@@ -1629,6 +1739,12 @@ auto App::IsScreenDisabled() -> bool {
         return false;
     }
 
+    // the console's own lcd is off while docked, so the backlight status says nothing about
+    // the tv. without this, nothing is drawn and input is swallowed while docked.
+    if (appletGetOperationMode() == AppletOperationMode_Console) {
+        return false;
+    }
+
     LblBacklightSwitchStatus status{};
     if (R_SUCCEEDED(lblGetBacklightSwitchStatus(&status))) {
         g_screen_disabled = status != LblBacklightSwitchStatus_Enabled;
@@ -1653,8 +1769,24 @@ void App::SetScreenDisabled(bool disable) {
     g_screen_disabled = disable;
 }
 
+void App::WaitForGraphicsIdle() {
+    g_app->queue.waitIdle();
+}
+
 auto App::GetVg() -> NVGcontext* {
     return g_app->vg;
+}
+
+#ifdef ENABLE_VIDEO
+auto App::GetRenderTarget() -> video::RenderTarget {
+    return {g_app->device, g_app->queue, &*g_app->renderer, g_app->s_width, g_app->s_height};
+}
+#endif
+
+void App::RequestActiveFrame() {
+    if (g_app) {
+        g_app->m_active_frame = true;
+    }
 }
 
 void DrawElement(float x, float y, float w, float h, ThemeEntryID id) {
@@ -1662,6 +1794,12 @@ void DrawElement(float x, float y, float w, float h, ThemeEntryID id) {
 }
 
 void DrawElement(const Vec4& v, ThemeEntryID id) {
+    if (id == ThemeEntryID_BACKGROUND && g_app->m_skip_base_bg
+        && v.x <= 0.f && v.y <= 0.f && v.w >= SCREEN_WIDTH && v.h >= SCREEN_HEIGHT) {
+        g_app->m_skip_base_bg = false;
+        return;
+    }
+
     const auto& e = g_app->m_theme.elements[id];
     // grid cards get the same rounded corners as the cursor.
     const float rounded = id == ThemeEntryID_GRID ? ui::gfx::CURSOR_RADIUS : 0.F;
@@ -1767,6 +1905,7 @@ void App::LoadTheme(const ThemeMeta& meta) {
     theme_data.music_path = m_default_music.Get();
     LoadThemeInternal(meta, theme_data);
     m_theme.meta = meta;
+    m_theme.default_folder = std::string_view(theme_data.elements[ThemeEntryID_ICON_FOLDER]) == "romfs:/theme/icon_folder.png";
     m_theme.cursor_style = !strcasecmp(theme_data.cursor_style.c_str(), "switch2") ? CursorStyle::Switch2 : CursorStyle::Default;
 
     if (R_SUCCEEDED(romfsInit())) {
@@ -1781,6 +1920,11 @@ void App::LoadTheme(const ThemeMeta& meta) {
         m_theme.music_path = theme_data.music_path;
         LoadAndPlayThemeMusic();
     }
+
+    if (this->render_cmdbuf) {
+        this->recordStaticCommands();
+    }
+    m_active_frame = true;
 }
 
 // todo: only use opendir on if romfs, otherwise use native fs
@@ -1815,7 +1959,14 @@ void App::ScanThemes(const std::string& path) {
     }
 }
 
+// only the theme in use is needed to start, the others are read when they are
+// listed.
 void App::ScanThemeEntries() {
+    if (m_theme_entries_scanned) {
+        return;
+    }
+    m_theme_entries_scanned = true;
+
     // load from romfs first
     if (R_SUCCEEDED(romfsInit())) {
         ScanThemes("romfs:/themes/");
@@ -1824,13 +1975,23 @@ void App::ScanThemeEntries() {
 
     // then load custom entries
     ScanThemes("/config/sphaira/themes/");
+
+    // find theme index using the path of the theme.ini
+    for (u64 i = 0; i < m_theme_meta_entries.size(); i++) {
+        if (m_theme.meta.ini_path == m_theme_meta_entries[i].ini_path) {
+            m_theme_index = i;
+            break;
+        }
+    }
 }
 
 void App::LoadAndPlayThemeMusic() {
     if (App::GetThemeMusicEnable() && !m_theme.music_path.empty()) {
         audio::CloseSong(&m_background_music);
         audio::OpenSong(m_fs.get(), m_theme.music_path, audio::Flag_Loop, &m_background_music);
-        audio::PlaySong(m_background_music);
+        if (!m_background_music_paused) {
+            audio::PlaySong(m_background_music);
+        }
     }
 }
 
@@ -1867,12 +2028,16 @@ Result App::SetDefaultBackgroundMusic(fs::Fs* fs, const fs::FsPath& path) {
 
     // load and play music file.
     audio::OpenSong(g_app->m_fs.get(), new_path, audio::Flag_Loop, &g_app->m_background_music);
-    audio::PlaySong(g_app->m_background_music);
+    if (!g_app->m_background_music_paused) {
+        audio::PlaySong(g_app->m_background_music);
+    }
 
     R_SUCCEED();
 }
 
 void App::SetBackgroundMusicPause(bool pause) {
+    // the player's music, which the theme's does not play over.
+    g_app->m_background_music_paused = pause;
     if (pause) {
         audio::PauseSong(g_app->m_background_music);
     } else {
@@ -1928,11 +2093,13 @@ App::App(const char* argv0) {
             else if (app->m_hdd_show_system_files.LoadFrom(Key, Value)) {}
             else if (app->m_hdd_ignore_hibernation.LoadFrom(Key, Value)) {}
             else if (app->m_log_enabled.LoadFrom(Key, Value)) {}
+            else if (app->m_keep_awake.LoadFrom(Key, Value)) {}
             else if (app->m_replace_hbmenu.LoadFrom(Key, Value)) {}
             else if (app->m_default_music.LoadFrom(Key, Value)) {}
             else if (app->m_theme_path.LoadFrom(Key, Value)) {}
             else if (app->m_theme_music.LoadFrom(Key, Value)) {}
             else if (app->m_show_ip_addr.LoadFrom(Key, Value)) {}
+            else if (app->m_forwarder_update_declined.LoadFrom(Key, Value)) {}
             else if (app->m_language.LoadFrom(Key, Value)) {}
             else if (app->m_center_menu.LoadFrom(Key, Value)) {}
             else if (app->m_left_menu.LoadFrom(Key, Value)) {}
@@ -2019,6 +2186,10 @@ App::App(const char* argv0) {
     if (App::GetLogEnable()) {
         log_file_init();
         log_write("hello world v%s\n", APP_DISPLAY_VERSION);
+    }
+
+    if (App::GetKeepAwakeEnable()) {
+        appletSetAutoSleepDisabled(true);
     }
 
     // anything that can be async loaded should be placed in here in order
@@ -2249,15 +2420,13 @@ App::App(const char* argv0) {
                 if (loader_info_size >= 8 && !std::memcmp(envGetLoaderInfo(), "sphaira", 7)) {
                     log_write("launching from sphaira created forwarder\n");
                     m_is_launched_via_sphaira_forwader = true;
-                    if (platform::SupportsForwarders && IsApplication()) {
-                        cleanup_32bit_launch();
-                    }
                 } else {
                     log_write("launching from unknown forwader: %.*s size: %zu\n", (int)loader_info_size, envGetLoaderInfo(), loader_info_size);
                 }
             } else {
                 log_write("not launching from forwarder\n");
             }
+            cleanup_32bit_launch();
         }
     });
 
@@ -2307,16 +2476,18 @@ App::App(const char* argv0) {
         this->pool_code.emplace(device, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code, 128*1024);
         this->pool_data.emplace(device, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, 1*1024*1024);
 
-        // Create the static command buffer and feed it freshly allocated memory
+        // Create the static command buffers and allocate memory for them
         this->cmdbuf = dk::CmdBufMaker{this->device}.create();
-        const CMemPool::Handle cmdmem = this->pool_data->allocate(this->StaticCmdSize);
-        this->cmdbuf.addMemory(cmdmem.getMemBlock(), cmdmem.getOffset(), cmdmem.getSize());
+        this->cmdmem = this->pool_data->allocate(this->StaticCmdSize);
+
+        this->render_cmdbuf = dk::CmdBufMaker{this->device}.create();
+        this->render_cmdmem = this->pool_data->allocate(this->StaticCmdSize);
 
         // Create the framebuffer resources
         this->createFramebufferResources();
 
         this->renderer.emplace(s_width, s_height, this->device, this->queue, *this->pool_images, *this->pool_code, *this->pool_data);
-        this->vg = nvgCreateDk(&*this->renderer, NVG_ANTIALIAS | NVG_STENCIL_STROKES);
+        this->vg = nvgCreateDk(&*this->renderer, NVG_ANTIALIAS);
     }
 
     // not sure if these are meant to be deleted or not...
@@ -2389,8 +2560,6 @@ App::App(const char* argv0) {
 
     {
         SCOPED_TIMESTAMP("theme init");
-        ScanThemeEntries();
-
         // try and load previous theme, default to previous version otherwise.
         fs::FsPath theme_path = m_theme_path.Get();
         ThemeMeta theme_meta;
@@ -2404,14 +2573,6 @@ App::App(const char* argv0) {
         }
         log_write("loading theme from: %s\n", theme_meta.ini_path.s);
         LoadTheme(theme_meta);
-
-        // find theme index using the path of the theme.ini
-        for (u64 i = 0; i < m_theme_meta_entries.size(); i++) {
-            if (m_theme.meta.ini_path == m_theme_meta_entries[i].ini_path) {
-                m_theme_index = i;
-                break;
-            }
-        }
     }
 }
 
@@ -2426,12 +2587,84 @@ void App::DisplayThemeOptions(bool left_side) {
         theme_items.emplace_back(p.name);
     }
 
+    const auto menu_label = [](std::string_view name) {
+        return name == "Groups" ? "Collections"_i18n : i18n::get(name);
+    };
+    std::vector<std::string> menu_names;
+    ui::SidebarEntryArray::Items menu_items;
+    for (auto& e : ui::menu::main::GetMenuMenuEntries()) {
+        if (!e.IsShortcut()) {
+            continue;
+        }
+
+        menu_names.emplace_back(e.name);
+        menu_items.push_back(menu_label(e.name));
+    }
+
     auto options = std::make_unique<ui::Sidebar>("Theme Options"_i18n, left_side ? ui::Sidebar::Side::LEFT : ui::Sidebar::Side::RIGHT);
     ON_SCOPE_EXIT(App::Push(std::move(options)));
 
     options->Add<ui::SidebarEntryArray>("Select Theme"_i18n, theme_items, [](s64& index_out){
         App::SetTheme(index_out);
     }, App::GetThemeIndex(), "Customise the look of Sphaira by changing the theme"_i18n);
+
+    options->Add<ui::SidebarEntryArray>("Set center menu"_i18n, menu_items, [menu_names](s64& index_out){
+        const auto e = menu_names[index_out];
+        if (g_app->m_center_menu.Get() != e) {
+            // swap menus around.
+            // the side that had it gets the center's menu.
+            if (g_app->m_left_menu.Get() == e) {
+                g_app->m_left_menu.Set(g_app->m_center_menu.Get());
+            } else if (g_app->m_right_menu.Get() == e) {
+                g_app->m_right_menu.Set(g_app->m_center_menu.Get());
+            }
+            g_app->m_center_menu.Set(e);
+
+            App::Push<ui::OptionBox>(
+                "Press OK to restart Sphaira"_i18n, "OK"_i18n, [](auto){
+                    App::ExitRestart();
+                }
+            );
+        }
+    }, menu_label(g_app->m_center_menu.Get()), "Set the menu that appears on the center tab."_i18n);
+
+    options->Add<ui::SidebarEntryArray>("Set left-side menu"_i18n, menu_items, [menu_names](s64& index_out){
+        const auto e = menu_names[index_out];
+        if (g_app->m_left_menu.Get() != e) {
+            // swap menus around.
+            if (g_app->m_center_menu.Get() == e) {
+                g_app->m_center_menu.Set(g_app->m_left_menu.Get());
+            } else if (g_app->m_right_menu.Get() == e) {
+                g_app->m_right_menu.Set(g_app->m_left_menu.Get());
+            }
+            g_app->m_left_menu.Set(e);
+
+            App::Push<ui::OptionBox>(
+                "Press OK to restart Sphaira"_i18n, "OK"_i18n, [](auto){
+                    App::ExitRestart();
+                }
+            );
+        }
+    }, menu_label(g_app->m_left_menu.Get()), "Set the menu that appears on the left tab."_i18n);
+
+    options->Add<ui::SidebarEntryArray>("Set right-side menu"_i18n, menu_items, [menu_names](s64& index_out){
+        const auto e = menu_names[index_out];
+        if (g_app->m_right_menu.Get() != e) {
+            // swap menus around.
+            if (g_app->m_center_menu.Get() == e) {
+                g_app->m_center_menu.Set(g_app->m_right_menu.Get());
+            } else if (g_app->m_left_menu.Get() == e) {
+                g_app->m_left_menu.Set(g_app->m_right_menu.Get());
+            }
+            g_app->m_right_menu.Set(e);
+
+            App::Push<ui::OptionBox>(
+                "Press OK to restart Sphaira"_i18n, "OK"_i18n, [](auto){
+                    App::ExitRestart();
+                }
+            );
+        }
+    }, menu_label(g_app->m_right_menu.Get()), "Set the menu that appears on the right tab."_i18n);
 
     options->Add<ui::SidebarEntryBool>("Music"_i18n, App::GetThemeMusicEnable(), [](bool& enable){
         App::SetThemeMusicEnable(enable);
@@ -2528,20 +2761,13 @@ void App::DisplayAdvancedOptions(bool left_side) {
     text_scroll_speed_items.push_back("Normal"_i18n);
     text_scroll_speed_items.push_back("Fast"_i18n);
 
-    std::vector<std::string> menu_names;
-    ui::SidebarEntryArray::Items menu_items;
-    for (auto& e : ui::menu::main::GetMenuMenuEntries()) {
-        if (!e.IsShortcut()) {
-            continue;
-        }
-
-        menu_names.emplace_back(e.name);
-        menu_items.push_back(i18n::get(e.name));
-    }
-
     options->Add<ui::SidebarEntryBool>("Logging"_i18n, App::GetLogEnable(), [](bool& enable){
         App::SetLogEnable(enable);
     }, "Logs to /config/sphaira/log.txt"_i18n);
+
+    options->Add<ui::SidebarEntryBool>("Keep console awake"_i18n, App::GetKeepAwakeEnable(), [](bool& enable){
+        App::SetKeepAwakeEnable(enable);
+    }, "The console does not go to sleep by itself while Sphaira is open."_i18n);
 
     if (platform::ShowsAbiWarning) {
         options->Add<ui::SidebarEntryBool>("Show ABI warning"_i18n, App::GetApp()->m_show_abi_warning,
@@ -2553,13 +2779,6 @@ void App::DisplayAdvancedOptions(bool left_side) {
     },  i18n::get("hbmenu_replace_info",
             "When enabled, it replaces /hbmenu.nro with Sphaira, creating a backup of hbmenu to /switch/hbmenu.nro\n\n"
             "Disabling will give you the option to restore hbmenu."));
-
-    options->Add<ui::SidebarEntryCallback>("Add / modify mounts"_i18n, [](){
-        devoptab::DisplayDevoptabSideBar();
-    },  i18n::get("mount_options_info",
-            "Create, modify, delete network mounts (HTTP, FTP, SFTP, SMB, NFS).\n"
-            "Mount options only require a URL and Name be set, with other fields being optional, such as port, user, pass etc.\n\n"
-            "Any changes made will require restarting Sphaira to take effect."));
 
     options->Add<ui::SidebarEntryBool>("Boost CPU during transfer"_i18n, App::GetApp()->m_progress_boost_mode,
         i18n::get("transfer_boost_info",
@@ -2575,64 +2794,6 @@ void App::DisplayAdvancedOptions(bool left_side) {
     options->Add<ui::SidebarEntryArray>("Text scroll speed"_i18n, text_scroll_speed_items, [](s64& index_out){
         App::SetTextScrollSpeed(index_out);
     }, App::GetTextScrollSpeed(), "Change how fast the scrolling text updates"_i18n);
-
-    options->Add<ui::SidebarEntryArray>("Set center menu"_i18n, menu_items, [menu_names](s64& index_out){
-        const auto e = menu_names[index_out];
-        if (g_app->m_center_menu.Get() != e) {
-            // swap menus around.
-            if (g_app->m_left_menu.Get() == e) {
-                g_app->m_left_menu.Set(g_app->m_left_menu.Get());
-            } else if (g_app->m_right_menu.Get() == e) {
-                g_app->m_right_menu.Set(g_app->m_left_menu.Get());
-            }
-            g_app->m_center_menu.Set(e);
-
-            App::Push<ui::OptionBox>(
-                "Press OK to restart Sphaira"_i18n, "OK"_i18n, [](auto){
-                    App::ExitRestart();
-                }
-            );
-        }
-    }, i18n::get(g_app->m_center_menu.Get()), "Set the menu that appears on the center tab."_i18n);
-
-
-    options->Add<ui::SidebarEntryArray>("Set left-side menu"_i18n, menu_items, [menu_names](s64& index_out){
-        const auto e = menu_names[index_out];
-        if (g_app->m_left_menu.Get() != e) {
-            // swap menus around.
-            if (g_app->m_center_menu.Get() == e) {
-                g_app->m_center_menu.Set(g_app->m_left_menu.Get());
-            } else if (g_app->m_right_menu.Get() == e) {
-                g_app->m_right_menu.Set(g_app->m_left_menu.Get());
-            }
-            g_app->m_left_menu.Set(e);
-
-            App::Push<ui::OptionBox>(
-                "Press OK to restart Sphaira"_i18n, "OK"_i18n, [](auto){
-                    App::ExitRestart();
-                }
-            );
-        }
-    }, i18n::get(g_app->m_left_menu.Get()), "Set the menu that appears on the left tab."_i18n);
-
-    options->Add<ui::SidebarEntryArray>("Set right-side menu"_i18n, menu_items, [menu_names](s64& index_out){
-        const auto e = menu_names[index_out];
-        if (g_app->m_right_menu.Get() != e) {
-            // swap menus around.
-            if (g_app->m_center_menu.Get() == e) {
-                g_app->m_center_menu.Set(g_app->m_right_menu.Get());
-            } else if (g_app->m_left_menu.Get() == e) {
-                g_app->m_left_menu.Set(g_app->m_right_menu.Get());
-            }
-            g_app->m_right_menu.Set(e);
-
-            App::Push<ui::OptionBox>(
-                "Press OK to restart Sphaira"_i18n, "OK"_i18n, [](auto){
-                    App::ExitRestart();
-                }
-            );
-        }
-    }, i18n::get(g_app->m_right_menu.Get()), "Set the menu that appears on the right tab."_i18n);
 
     if (platform::SupportsInstall) {
         options->Add<ui::SidebarEntryCallback>("Install options"_i18n, [left_side](){
@@ -2990,7 +3151,7 @@ void App::DisplayFtpOptions(bool left_side) {
             i18n::get("install_ftp_info",
                 "Shows the install folder.\n\n"
                 "This folder is used for installing games via FTP.\n\n"
-                "NOTE: You must open the \"FTP Install\" menu when trying to install a game!"
+                "Open Install and select FTP to receive files."
             )
         );
     }
@@ -3087,7 +3248,7 @@ void App::DisplayMtpOptions(bool left_side) {
             i18n::get("install_mtp_info",
                 "Shows the install folder.\n\n"
                 "This folder is used for installing games via MTP.\n\n"
-                "NOTE: You must open the \"MTP Install\" menu when trying to install a game!"
+                "Open Install and select MTP to receive files."
             )
         );
     }
@@ -3222,10 +3383,23 @@ App::~App() {
         // clear in reverse order as the widgets are a stack.
         {
             SCOPED_TIMESTAMP("widget exit");
+            ui::menu::mediaplayer::StopBackground();
             while (!m_widgets.empty()) {
                 m_widgets.pop_back();
             }
+#ifdef ENABLE_VIDEO
+            // its scan may be waiting on curl or the sd card.
+            media::library::Exit();
+#endif
         }
+
+#ifdef ENABLE_VIDEO
+        // the players that were closed, before what they read from goes.
+        {
+            SCOPED_TIMESTAMP("video exit");
+            video::WaitForClosed();
+        }
+#endif
 
         utils::Async async_exit([this](){
             {
@@ -3376,7 +3550,6 @@ App::~App() {
 
     if (App::GetLogEnable()) {
         log_write("closing log\n");
-        log_file_exit();
     }
 }
 
@@ -3392,6 +3565,8 @@ auto App::IsVersionNewer(const char* current, const char* new_version) -> u32 {
 
 void App::createFramebufferResources() {
     this->swapchain = nullptr;
+    this->cmdbuf.clear();
+    this->cmdbuf.addMemory(this->cmdmem.getMemBlock(), this->cmdmem.getOffset(), this->cmdmem.getSize());
 
     // Create layout for the depth buffer
     dk::ImageLayout layout_depthbuffer;
@@ -3458,26 +3633,39 @@ void App::destroyFramebufferResources() {
 }
 
 void App::recordStaticCommands() {
+    if (this->swapchain) {
+        this->queue.waitIdle();
+    }
+
+    this->render_cmdbuf.clear();
+    this->render_cmdbuf.addMemory(this->render_cmdmem.getMemBlock(), this->render_cmdmem.getOffset(), this->render_cmdmem.getSize());
+
     // Initialize state structs with deko3d defaults
     dk::RasterizerState rasterizerState;
     dk::ColorState colorState;
     dk::ColorWriteState colorWriteState;
-    dk::BlendState blendState;
 
     // Configure the viewport and scissor
-    this->cmdbuf.setViewports(0, { { 0.0f, 0.0f, (float)s_width, (float)s_height, 0.0f, 1.0f } });
-    this->cmdbuf.setScissors(0, { { 0, 0, (u32)s_width, (u32)s_height } });
+    this->render_cmdbuf.setViewports(0, { { 0.0f, 0.0f, (float)s_width, (float)s_height, 0.0f, 1.0f } });
+    this->render_cmdbuf.setScissors(0, { { 0, 0, (u32)s_width, (u32)s_height } });
 
-    // Clear the color and depth buffers
-    this->cmdbuf.clearColor(0, DkColorMask_RGBA, 0.2f, 0.3f, 0.3f, 1.0f);
-    this->cmdbuf.clearDepthStencil(true, 1.0f, 0xFF, 0);
+    // Clear directly to an opaque theme background color when available so the
+    // base menu can skip drawing a redundant full-screen NanoVG quad.
+    const auto& bg = m_theme.elements[ThemeEntryID_BACKGROUND];
+    m_bg_cleared = bg.type == ElementType::Colour && bg.colour.a >= 1.f;
+    if (m_bg_cleared) {
+        this->render_cmdbuf.clearColor(0, DkColorMask_RGBA, bg.colour.r, bg.colour.g, bg.colour.b, 1.0f);
+    } else {
+        this->render_cmdbuf.clearColor(0, DkColorMask_RGBA, 0.2f, 0.3f, 0.3f, 1.0f);
+    }
+    this->render_cmdbuf.clearDepthStencil(true, 1.0f, 0xFF, 0);
 
     // Bind required state
-    this->cmdbuf.bindRasterizerState(rasterizerState);
-    this->cmdbuf.bindColorState(colorState);
-    this->cmdbuf.bindColorWriteState(colorWriteState);
+    this->render_cmdbuf.bindRasterizerState(rasterizerState);
+    this->render_cmdbuf.bindColorState(colorState);
+    this->render_cmdbuf.bindColorWriteState(colorWriteState);
 
-    this->render_cmdlist = this->cmdbuf.finishList();
+    this->render_cmdlist = this->render_cmdbuf.finishList();
 }
 
 } // namespace sphaira

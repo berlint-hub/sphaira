@@ -75,13 +75,13 @@ protected:
 
 protected:
     std::string m_title;
+    ScrollingText m_scolling_title{};
 
 private:
     const std::string m_info;
     std::string m_depends_info{};
     DependsCallback m_depends_callback{};
     DependsClickCallback m_depends_click{};
-    ScrollingText m_scolling_title{};
     ScrollingText m_scolling_info_title{};
     ScrollingText m_scolling_value{};
     bool m_dirty{};
@@ -90,16 +90,19 @@ private:
 template<typename T>
 concept DerivedFromSidebarBase = std::is_base_of_v<SidebarEntryBase, T>;
 
-class SidebarEntryBool final : public SidebarEntryBase {
+class SidebarEntryBool : public SidebarEntryBase {
 public:
     using Callback = std::function<void(bool&)>;
 
 public:
-    explicit SidebarEntryBool(const std::string& title, bool option, const Callback& cb, const std::string& info = "", const std::string& true_str = "On", const std::string& false_str = "Off");
-    explicit SidebarEntryBool(const std::string& title, bool& option, const std::string& info = "", const std::string& true_str = "On", const std::string& false_str = "Off");
-    explicit SidebarEntryBool(const std::string& title, option::OptionBool& option, const Callback& cb, const std::string& info = "", const std::string& true_str = "On", const std::string& false_str = "Off");
-    explicit SidebarEntryBool(const std::string& title, option::OptionBool& option, const std::string& info = "", const std::string& true_str = "On", const std::string& false_str = "Off");
+    explicit SidebarEntryBool(const std::string& title, bool option, const Callback& cb, const std::string& info = "", const std::string& true_str = "", const std::string& false_str = "");
+    explicit SidebarEntryBool(const std::string& title, bool& option, const std::string& info = "", const std::string& true_str = "", const std::string& false_str = "");
+    explicit SidebarEntryBool(const std::string& title, option::OptionBool& option, const Callback& cb, const std::string& info = "", const std::string& true_str = "", const std::string& false_str = "");
+    explicit SidebarEntryBool(const std::string& title, option::OptionBool& option, const std::string& info = "", const std::string& true_str = "", const std::string& false_str = "");
     void Draw(NVGcontext* vg, Theme* theme, const Vec4& root_pos, bool left) override;
+
+protected:
+    virtual void DrawLabel(NVGcontext* vg, Theme* theme, const Vec4& bounds);
 
 private:
     bool m_option;
@@ -113,8 +116,25 @@ public:
     using Callback = std::function<void(float&)>;
 
 public:
+    using Format = std::function<std::string(float value)>;
+
+public:
+    // left and right change it in steps, cb is called with each change.
     explicit SidebarEntrySlider(const std::string& title, float value, float min, float max, int steps, const Callback& cb, const std::string& info = "");
     void Draw(NVGcontext* vg, Theme* theme, const Vec4& root_pos, bool left) override;
+
+    // shows the value next to the title.
+    void SetFormat(const Format& format) {
+        m_format = format;
+    }
+
+    // a dot in the middle of the bar, for when it is the usual value.
+    void SetCenterMark() {
+        m_center_mark = true;
+    }
+
+private:
+    void Step(int direction);
 
 private:
     float m_value;
@@ -125,6 +145,8 @@ private:
 
     float m_duration;
     float m_inc;
+    Format m_format{};
+    bool m_center_mark{};
 };
 
 class SidebarEntryCallback final : public SidebarEntryBase {
@@ -242,7 +264,7 @@ public:
 
 public:
     explicit Sidebar(const std::string& title, Side side, float width = 450.f);
-    explicit Sidebar(const std::string& title, const std::string& sub, Side side, float width = 450.f);
+    explicit Sidebar(const std::string& title, const std::string& sub, Side side, float width = 450.f, float first_row_y = 170.f);
     ~Sidebar();
 
     auto Update(Controller* controller, TouchInfo* touch) -> void override;
@@ -271,12 +293,16 @@ public:
 private:
     void SetIndex(s64 index);
     void SetupButtons();
+    // entries can be hidden with SetHidden(), this keeps the list up to date.
+    void UpdateShown();
 
 private:
     const std::string m_title;
     const std::string m_sub;
     const Side m_side;
     Items m_items{};
+    // the entries that are not hidden, m_index is one of them.
+    std::vector<SidebarEntryBase*> m_shown{};
     s64 m_index{};
 
     std::unique_ptr<List> m_list{};

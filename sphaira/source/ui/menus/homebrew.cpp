@@ -114,6 +114,29 @@ void AppendUniqueEntries(std::vector<NroEntry>& entries, std::vector<NroEntry>& 
     }
 }
 
+auto ScanNroCatalogInternal(std::vector<exefs32::Override>* overrides) -> std::vector<NroEntry> {
+    std::vector<NroEntry> entries;
+    nro_scan("/switch", entries);
+    for (const auto& path : LoadSearchPaths()) {
+        std::vector<NroEntry> scanned;
+        nro_scan_depth(path, scanned, 2);
+        AppendUniqueEntries(entries, scanned);
+    }
+
+    if constexpr (platform::HasAtmosphere) {
+        if (overrides) {
+            SCOPED_TIMESTAMP("exefs32 scan");
+            if (R_FAILED(exefs32::Scan(*overrides))) {
+                overrides->clear();
+            }
+            for (auto& entry : entries) {
+                entry.exefs32_count = exefs32::OwnedBy(entry.path, *overrides).size();
+            }
+        }
+    }
+    return entries;
+}
+
 auto GenerateStarPath(const fs::FsPath& nro_path) -> fs::FsPath {
     fs::FsPath out{};
     const auto dilem = std::strrchr(nro_path.s, '/');
@@ -127,6 +150,19 @@ void FreeEntry(NVGcontext* vg, NroEntry& e) {
 }
 
 } // namespace
+
+auto ScanCatalogForGroups(bool include_overrides) -> std::vector<NroEntry> {
+    std::vector<exefs32::Override> overrides;
+    return ScanNroCatalogInternal(include_overrides ? &overrides : nullptr);
+}
+
+auto FormatVersion(const NroEntry& entry) -> std::string {
+    std::string version = entry.GetDisplayVersion();
+    if (entry.Is32Bit()) {
+        version = version.empty() ? "32-bit"_i18n : version + " | " + "32-bit"_i18n;
+    }
+    return version;
+}
 
 void SignalChange() {
     g_change_signalled = true;
@@ -192,10 +228,20 @@ Menu::Menu(u32 flags) : grid::Menu{"Homebrew"_i18n, flags} {
 
     this->SetActions(
         std::make_pair(Button::A, Action{"Launch"_i18n, [this](){
-            const auto rc = App::CanSetCpuCores()
-                ? nro_launch(GetEntry().path, {}, GetEntry().hbini.core_mode)
-                : nro_launch(GetEntry().path);
-            App::PushErrorBox(rc, "Failed to launch homebrew"_i18n);
+            if (m_entries_current.empty()) {
+                return;
+            }
+            const auto launch = [path = GetEntry().path, core_mode = GetEntry().hbini.core_mode, is_32bit = GetEntry().is_32bit](){
+                const auto rc = App::CanSetCpuCores() || is_32bit
+                    ? nro_launch(path, {}, core_mode)
+                    : nro_launch(path);
+                App::PushErrorBox(rc, "Failed to launch homebrew"_i18n);
+            };
+            if (GetEntry().is_32bit) {
+                offer_forwarder_update(launch);
+            } else {
+                launch();
+            }
         }}),
         std::make_pair(Button::X, Action{"Options"_i18n, [this](){
             DisplayOptions();
@@ -217,7 +263,47 @@ Menu::~Menu() {
     FreeEntries();
 }
 
+void Menu::StartExefs32Scan() {
+    if constexpr (platform::HasAtmosphere) {
+        // waits for one still running.
+        m_exefs32_scan.reset();
+        m_exefs32_done = false;
+        m_exefs32_pending = true;
+        m_exefs32_scan = std::make_unique<utils::Async>([this] {
+            SCOPED_TIMESTAMP("exefs32 scan");
+            if (R_FAILED(exefs32::Scan(m_exefs32_found))) {
+                m_exefs32_found.clear();
+            }
+            m_exefs32_done = true;
+        });
+        if (!m_exefs32_scan->IsRunning()) {
+            m_exefs32_scan.reset();
+            if (R_FAILED(exefs32::Scan(m_exefs32_found))) {
+                m_exefs32_found.clear();
+            }
+            m_exefs32_done = true;
+        }
+    }
+}
+
+void Menu::FinishExefs32Scan() {
+    if (!m_exefs32_pending) {
+        return;
+    }
+
+    m_exefs32_scan.reset();
+    m_exefs32_pending = false;
+    m_exefs32 = std::exchange(m_exefs32_found, {});
+    for (auto& entry : m_entries) {
+        entry.exefs32_count = exefs32::OwnedBy(entry.path, m_exefs32).size();
+    }
+}
+
 void Menu::Update(Controller* controller, TouchInfo* touch) {
+    if (m_exefs32_pending && m_exefs32_done) {
+        FinishExefs32Scan();
+    }
+
     if (g_change_signalled.exchange(false)) {
         m_dirty = true;
     }
@@ -227,6 +313,15 @@ void Menu::Update(Controller* controller, TouchInfo* touch) {
     }
 
     MenuBase::Update(controller, touch);
+    const auto layout = std::clamp<s64>(m_layout.Get(), grid::LayoutType_List, grid::LayoutType_GridPreview);
+    auto index = m_index;
+    if (layout == grid::LayoutType_GridPreview &&
+        StepGridHorizontally(*m_list, *controller, index, m_entries_current.size())) {
+        App::PlaySoundEffect(SoundEffect::Focus);
+        SetIndex(index);
+        return;
+    }
+
     m_list->OnUpdate(controller, touch, m_index, m_entries_current.size(), [this](bool touch, auto i) {
         if (touch && m_index == i) {
             FireAction(Button::A);
@@ -247,7 +342,9 @@ void Menu::Draw(NVGcontext* vg, Theme* theme) {
     const int image_load_max = 2;
     int image_load_count = 0;
 
-    m_list->Draw(vg, theme, m_entries_current.size(), [this, &image_load_count, show_abi_warning](auto* vg, auto* theme, auto v, auto pos) {
+    const auto layout = std::clamp<s64>(m_layout.Get(), grid::LayoutType_List, grid::LayoutType_GridPreview);
+    const auto show_preview = layout == grid::LayoutType_GridPreview;
+    m_list->Draw(vg, theme, m_entries_current.size(), [this, &image_load_count, show_abi_warning, layout](auto* vg, auto* theme, auto v, auto pos) {
         const auto index = m_entries_current[pos];
         auto& e = m_entries[index];
 
@@ -292,17 +389,20 @@ void Menu::Draw(NVGcontext* vg, Theme* theme) {
         const auto selected = pos == m_index;
         const auto image = e.image > 0 || (e.icon_size && e.icon_offset)
             ? e.image : App::GetDefaultImage();
-        std::string version = e.GetDisplayVersion();
-        if (e.Is32Bit()) {
-            version = version.empty() ? "32-bit"_i18n : version + " | " + "32-bit"_i18n;
-        }
-        const auto image_v = DrawEntry(vg, theme, m_layout.Get(), v, selected, image, name.c_str(), e.GetAuthor(), version.c_str());
+        const auto version = FormatVersion(e);
+        const auto image_v = DrawEntry(vg, theme, layout, v, selected, image, name.c_str(), e.GetAuthor(), version.c_str());
         if (show_abi_warning && e.HasAbiWarning()) {
             const auto size = std::clamp(image_v.w * 0.16f, 20.f, 28.f);
             gfx::drawWarning(vg, v.x + v.w - size - 6.f,
                 image_v.y + image_v.h - size, size);
         }
     });
+
+    if (show_preview && !m_entries_current.empty()) {
+        const auto& entry = GetEntry();
+        const auto version = FormatVersion(entry);
+        RenderPreview(vg, theme, entry.image, entry.GetName(), entry.GetAuthor(), version.c_str());
+    }
 }
 
 void Menu::OnFocusGained() {
@@ -351,7 +451,7 @@ void Menu::SetIndex(s64 index) {
     // todo: fix GetFileTimeStampRaw being different to timeGetCurrentTime
     // log_write("name: %s hbini.ts: %lu file.ts: %lu smaller: %s\n", e.GetName(), e.hbini.timestamp, e.timestamp.modified, e.hbini.timestamp < e.timestamp.modified ? "true" : "false");
 
-    SetTitleSubHeading(GetEntry().path);
+    SetTitleSubHeading(GetEntry().path.toString());
     this->SetSubHeading(std::to_string(m_index + 1) + " / " + std::to_string(m_entries_current.size()));
 }
 
@@ -398,27 +498,14 @@ void Menu::ScanHomebrew() {
 
     {
         SCOPED_TIMESTAMP("nro scan");
-        nro_scan("/switch", m_entries);
-
-        for (const auto& path : LoadSearchPaths()) {
-            std::vector<NroEntry> scanned;
-            nro_scan_depth(path, scanned, 2);
-            AppendUniqueEntries(m_entries, scanned);
-        }
+        m_entries = ScanNroCatalogInternal(nullptr);
     }
 
-    // 32-bit programs, and the nros whose forwarder they are installed over.
-    m_exefs32.clear();
-    if constexpr (platform::HasAtmosphere) {
-        SCOPED_TIMESTAMP("exefs32 scan");
-        if (R_FAILED(exefs32::Scan(m_exefs32))) {
-            m_exefs32.clear();
-        }
-
-        for (auto& e : m_entries) {
-            e.exefs32_count = exefs32::OwnedBy(e.path, m_exefs32).size();
-        }
+    // what was found last time, until the scan that starts now is done.
+    for (auto& entry : m_entries) {
+        entry.exefs32_count = exefs32::OwnedBy(entry.path, m_exefs32).size();
     }
+    StartExefs32Scan();
 
     struct IniUser {
         std::vector<NroEntry>& entires;
@@ -630,7 +717,8 @@ void Menu::FreeEntries() {
 
 void Menu::OnLayoutChange() {
     m_index = 0;
-    grid::Menu::OnLayoutChange(m_list, m_layout.Get());
+    const auto layout = std::clamp<s64>(m_layout.Get(), grid::LayoutType_List, grid::LayoutType_GridPreview);
+    grid::Menu::OnLayoutChange(m_list, layout);
     SetIndex(m_index);
 }
 
@@ -669,7 +757,7 @@ void Menu::ShowForwarderForm(const fs::FsPath& path, std::vector<u8> icon) {
     if (nro.is_32bit) {
         editor.values.address_space = ForwarderAddressSpace::Bit32;
     }
-    editor.on_create = [path, nacp](const forwarder::Values& values) mutable {
+    const auto make_config = [path, nacp](const forwarder::Values& values) {
         OwoConfig config{};
         config.nro_path = path.toString();
         config.name = values.title;
@@ -683,12 +771,18 @@ void Menu::ShowForwarderForm(const fs::FsPath& path, std::vector<u8> icon) {
         config.video_capture = values.video_capture;
         config.native_game_mode = values.native_game_mode;
         config.svc_debug_mode = values.svc_debug_mode;
-
+        return config;
+    };
+    editor.on_create = [make_config](const forwarder::Values& values) {
+        auto config = make_config(values);
         if (R_FAILED(App::Install(config))) {
             App::Notify("Failed to install forwarder"_i18n);
             return false;
         }
         return true;
+    };
+    editor.on_save = [make_config](const forwarder::Values& values) {
+        App::SaveForwarder(make_config(values));
     };
     forwarder::Show(std::move(editor));
 }
@@ -753,6 +847,7 @@ static void ShowDeleteList(const std::string& title, const std::string& question
 }
 
 void Menu::Show32BitPrograms() {
+    FinishExefs32Scan();
     auto options = std::make_unique<Sidebar>("32-bit Programs"_i18n, Sidebar::Side::RIGHT);
     ON_SCOPE_EXIT(App::Push(std::move(options)));
 
@@ -874,6 +969,7 @@ void Menu::Show32BitPrograms() {
 }
 
 void Menu::ScanForwarders(const std::function<void(Result, const std::vector<exefs32::Forwarder>&)>& done) {
+    FinishExefs32Scan();
     std::vector<fs::FsPath> nros;
     for (const auto& e : m_entries) {
         nros.emplace_back(e.path);
@@ -1083,6 +1179,7 @@ void Menu::ShowForwardersWithoutNro(const std::vector<exefs32::Forwarder>& forwa
 }
 
 void Menu::DisplayOptions() {
+    FinishExefs32Scan();
     auto options = std::make_unique<Sidebar>("Homebrew Options"_i18n, Sidebar::Side::RIGHT);
     ON_SCOPE_EXIT(App::Push(std::move(options)));
 
@@ -1106,6 +1203,7 @@ void Menu::DisplayOptions() {
         layout_items.push_back("List"_i18n);
         layout_items.push_back("Icon"_i18n);
         layout_items.push_back("Grid"_i18n);
+        layout_items.push_back("Grid with preview"_i18n);
 
         options->Add<SidebarEntryArray>("Sort"_i18n, sort_items, [this, sort_items](s64& index_out){
             m_sort.Set(index_out);
@@ -1120,7 +1218,8 @@ void Menu::DisplayOptions() {
         options->Add<SidebarEntryArray>("Layout"_i18n, layout_items, [this](s64& index_out){
             m_layout.Set(index_out);
             OnLayoutChange();
-        }, m_layout.Get(), "Change the layout to List, Icon and Grid."_i18n);
+        }, std::clamp<s64>(m_layout.Get(), grid::LayoutType_List, grid::LayoutType_GridPreview),
+            "Choose the List, Icon, Grid or Grid with preview layout."_i18n);
 
         options->Add<SidebarEntryBool>("Show hidden"_i18n, m_show_hidden.Get(), [this](bool& enable){
             m_show_hidden.Set(enable);
@@ -1198,17 +1297,25 @@ void Menu::DisplayOptions() {
                 "Three cores reserves core 3 for system services. Four cores should only be used by homebrew that manages thread affinity correctly."_i18n);
         }
 
+        if (platform::SupportsForwarders) {
+            auto forwarder_entry = options->Add<SidebarEntryCallback>("Install Forwarder"_i18n, [this](){
+                InstallHomebrew();
+            }, true);
+
+            forwarder_entry->Depends(App::GetInstallEnable, i18n::get(App::INSTALL_DEPENDS_STR), App::ShowEnableInstallPrompt);
+        }
+
+        options->Add<SidebarEntryCallback>("Mount NRO Fs"_i18n, [this](){
+            const auto rc = MountNroFs();
+            App::PushErrorBox(rc, "Failed to mount NRO FileSystem"_i18n);
+        },  "Mounts the NRO FileSystem (icon, nacp and RomFS)."_i18n);
+
         options->Add<SidebarEntryBool>("Hide"_i18n, GetEntry().hbini.hidden, [this](bool& v_out){
             ini_putl(GetEntry().path, "hidden", v_out, App::PLAYLOG_PATH);
             ScanHomebrew();
             App::PopToMenu();
         },  "Hides the selected homebrew.\n\n"
             "To unhide homebrew, enable \"Show hidden\" in the sort options."_i18n);
-
-        options->Add<SidebarEntryCallback>("Mount NRO Fs"_i18n, [this](){
-            const auto rc = MountNroFs();
-            App::PushErrorBox(rc, "Failed to mount NRO FileSystem"_i18n);
-        },  "Mounts the NRO FileSystem (icon, nacp and RomFS)."_i18n);
 
         options->Add<SidebarEntryCallback>("Delete"_i18n, [this](){
             const auto programs = exefs32::OwnedBy(GetEntry().path, m_exefs32);
@@ -1245,14 +1352,6 @@ void Menu::DisplayOptions() {
                 "Perminately delete the selected homebrew.\n\n"
                 "Files and folders created by the homebrew will still remain. "
                 "Use the FileBrowser to delete them."));
-
-        if (platform::SupportsForwarders) {
-            auto forwarder_entry = options->Add<SidebarEntryCallback>("Install Forwarder"_i18n, [this](){
-                InstallHomebrew();
-            }, true);
-
-            forwarder_entry->Depends(App::GetInstallEnable, i18n::get(App::INSTALL_DEPENDS_STR), App::ShowEnableInstallPrompt);
-        }
     }
 }
 

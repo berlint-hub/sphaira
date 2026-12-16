@@ -85,7 +85,7 @@ struct NroEntry {
     }
 
     // a 32-bit nro starts through hbl32 (a forwarder, or a restart of
-    // sphaira's own): its abi is libnx's, so the same check applies.
+    // sphaira's own or of a game): its abi is libnx's, so the same check applies.
     auto HasAbiWarning() const -> bool {
         return IsAbiOutdated() || !nro_target_is_native(target);
     }
@@ -102,6 +102,8 @@ auto nro_parse(const fs::FsPath& path, NroEntry& entry) -> Result;
 auto nro_is_native(const fs::FsPath& path) -> bool;
 // true if the nro at path is a 32-bit one (see NroEntry::is_32bit).
 auto nro_is_32bit(const fs::FsPath& path) -> bool;
+// true if the nacp is of a sphaira nro.
+auto nro_is_sphaira(const NacpStruct& nacp) -> bool;
 
 /**
  * Scans a folder for all nro's.
