@@ -337,7 +337,8 @@ auto ImageIconWithLabel(std::span<const u8> data, std::string_view label) -> std
 
     // Decode like ImageLoadIcon, but never through NVJPG: this runs on the
     // install worker thread, away from the GPU decoder.
-    auto image = ImageLoadFromMemoryInternal(data, ImageFlag_None, {ICON_MAX_DIMENSION, ICON_MAX_PIXELS});
+    constexpr auto max_icon_pixels = static_cast<size_t>(ICON_MAX_DIMENSION) * ICON_MAX_DIMENSION;
+    auto image = ImageLoadFromMemoryInternal(data, ImageFlag_None, {ICON_MAX_DIMENSION, max_icon_pixels});
     if (image.data.empty()) {
         return {};
     }
