@@ -1090,6 +1090,7 @@ auto build_hbl32_exefs(FileEntries& exefs, u64 tid, CpuCoreMode core_mode, Forwa
 struct ForwarderTitle {
     u64 tid;
     std::vector<NcaEntry> nca_entries; // the meta is last.
+    std::vector<u64> legacy_tids;
     NcmContentMetaKey content_meta_key;
     ncm::ContentStorageRecord content_storage_record;
     NcmContentMetaData content_meta_data;
@@ -1128,7 +1129,7 @@ auto create_forwarder(ui::ProgressBox* pbox, OwoConfig& config, NcmStorageId sto
     const u64 tid = out.tid = native_game ? native_game_forwarder_tid(hash) : homebrew_forwarder_tid(hash);
     const u64 old_tid = 0x0100000000000000 | (tid & 0x00FFFFFFFFFFF000);
 
-    std::vector<u64> legacy_tids;
+    auto& legacy_tids = out.legacy_tids;
     append_forwarder_tid_candidates(legacy_tids, hash);
     legacy_tids.emplace_back(old_tid);
     const auto hash_path_without_sdmc = remove_sdmc_prefixes(hash_path);
@@ -1266,8 +1267,7 @@ auto create_forwarder(ui::ProgressBox* pbox, OwoConfig& config, NcmStorageId sto
 auto install_forwader_internal(ui::ProgressBox* pbox, OwoConfig& config, NcmStorageId storage_id) -> Result {
     ForwarderTitle title{};
     R_TRY(create_forwarder(pbox, config, storage_id, title));
-    const auto& [tid, nca_entries, content_meta_key, content_storage_record, content_meta_data] = title;
-    const u64 old_tid = 0x0100000000000000 | (tid & 0x00FFFFFFFFFFF000);
+    const auto& [tid, nca_entries, legacy_tids, content_meta_key, content_storage_record, content_meta_data] = title;
 
     R_TRY(ncmInitialize());
     ON_SCOPE_EXIT(ncmExit());
