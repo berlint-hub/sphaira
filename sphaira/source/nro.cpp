@@ -25,11 +25,13 @@ constexpr u32 MOD0_EXTENSIONS_MAX = 8;
 constexpr u32 MOD0_LNY_PREFIX = 0x594E4C; // "LNY"
 constexpr u32 MOD0_LNY2_MAGIC = 0x32594E4C; // "LNY2"
 constexpr u32 MOD0_OUN0_MAGIC = 0x304E554F; // "OUN0"
+constexpr u32 MOD0_XEN0_MAGIC = 0x304E4558; // "XEN0"
 constexpr u32 MOD0_READ_SIZE = MOD0_HEADER_SIZE + MOD0_EXTENSIONS_MAX * MOD0_EXTENSION_SIZE;
 
 struct NroModuleInfo {
     u32 abi_revision{};
     NroTarget target{NroTarget::Unknown};
+    XenosphereLayout xenosphere_layout{XenosphereLayout::None};
 };
 
 auto read_u32(std::span<const u8> data, size_t offset) -> u32 {
@@ -56,7 +58,13 @@ auto parse_mod0(std::span<const u8> mod0) -> NroModuleInfo {
                 case 1: info.target = NroTarget::Switch1; break;
                 case 2: info.target = NroTarget::Switch2; break;
             }
-            break;
+        } else if (magic == MOD0_XEN0_MAGIC) {
+            switch (read_u32(mod0, offset + 4)) {
+                case 1: info.xenosphere_layout = XenosphereLayout::Vita32; break;
+                case 2: info.xenosphere_layout = XenosphereLayout::Ctr32; break;
+                case 3: info.xenosphere_layout = XenosphereLayout::Big32; break;
+                case 4: info.xenosphere_layout = XenosphereLayout::Low39; break;
+            }
         } else if (magic == MOD0_LNY2_MAGIC) {
             info.abi_revision = read_u32(mod0, offset + 4);
         } else if ((magic & 0xFFFFFF) != MOD0_LNY_PREFIX) {
@@ -123,6 +131,7 @@ auto nro_parse_internal(fs::Fs* fs, const fs::FsPath& path, NroEntry& entry) -> 
     }
     entry.abi_revision = module_info.abi_revision;
     entry.target = module_info.target;
+    entry.xenosphere_layout = module_info.xenosphere_layout;
 
     NroAssetHeader asset{};
     R_TRY(f.Read(data.header.size, &asset, sizeof(asset), FsReadOption_None, &bytes_read));
@@ -300,7 +309,26 @@ auto launch_32bit(const std::string& path, const std::string& args, CpuCoreMode 
     R_SUCCEED();
 }
 
-auto process_matches_core_mode(CpuCoreMode core_mode) -> bool {
+// true if this process already has Xenosphere's 39-bit low-window layout
+// (ASLR starts at >= 4 GiB inside a 39-bit address space).
+auto process_has_low39_layout() -> bool {
+    u64 aslr_addr{}, aslr_size{};
+    if (R_FAILED(svcGetInfo(&aslr_addr, InfoType_AslrRegionAddress, CUR_PROCESS_HANDLE, 0)) ||
+        R_FAILED(svcGetInfo(&aslr_size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0))) {
+        return false;
+    }
+    return aslr_addr >= 0x100000000ULL && aslr_size > (1ULL << 36);
+}
+
+auto launch_low39(const std::string& path, const std::string& args, CpuCoreMode core_mode) -> Result {
+    R_TRY(prepare_low39_launch(path, args, core_mode));
+    log_write("set low39 launch with path: %s argv: %s cores: %u\n", path.c_str(), args.c_str(), static_cast<u32>(core_mode));
+    evman::push(evman::LaunchNroEventData{path, args});
+    R_SUCCEED();
+}
+
+// true if the process has at least the cores of the mode.
+auto process_has_core_mode(CpuCoreMode core_mode) -> bool {
     u64 process_mask{};
     if (R_FAILED(svcGetInfo(&process_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) {
         return core_mode == CpuCoreMode::Three;
@@ -309,7 +337,7 @@ auto process_matches_core_mode(CpuCoreMode core_mode) -> bool {
     const auto requested_mask = core_mode == CpuCoreMode::Four
         ? utils::FourCoreMask
         : utils::SafeCoreMask;
-    return (process_mask & utils::FourCoreMask) == requested_mask;
+    return (process_mask & requested_mask) == requested_mask;
 }
 
 } // namespace
@@ -368,6 +396,35 @@ auto nro_is_32bit(const fs::FsPath& path) -> bool {
     }
 
     return (data.start.unused >> 24) == 0xEA;
+}
+
+auto nro_get_xenosphere_layout(const fs::FsPath& path) -> XenosphereLayout {
+    fs::FsNativeSd fs;
+    fs::File f;
+    if (R_FAILED(fs.GetFsOpenResult()) || R_FAILED(fs.OpenFile(path, FsOpenMode_Read, &f))) {
+        return XenosphereLayout::None;
+    }
+
+    u8 head[0x400];
+    NroData data{};
+    u64 bytes_read{};
+    if (R_FAILED(f.Read(0, head, sizeof(head), FsReadOption_None, &bytes_read)) ||
+        bytes_read < sizeof(data)) {
+        return XenosphereLayout::None;
+    }
+    std::memcpy(&data, head, sizeof(data));
+    if (data.header.magic != NROHEADER_MAGIC || (data.start.unused >> 24) != 0xEA) {
+        return XenosphereLayout::None;
+    }
+    const u64 offset = data.start.mod_offset;
+    if (offset >= data.header.size) {
+        return XenosphereLayout::None;
+    }
+    const u64 size = std::min<u64>(MOD0_READ_SIZE, data.header.size - offset);
+    if (offset + size <= bytes_read) {
+        return parse_mod0({head + offset, size}).xenosphere_layout;
+    }
+    return nro_read_module_info(f, data).xenosphere_layout;
 }
 
 auto nro_is_sphaira(const NacpStruct& nacp) -> bool {
@@ -526,8 +583,14 @@ auto nro_launch(std::string path, std::string args) -> Result {
         args = nro_add_arg(path) + ' ' + args;
     }
 
-    if (nro_is_32bit(nro_normalise_path(path))) {
+    const auto norm = nro_normalise_path(path);
+    if (nro_is_32bit(norm)) {
         return launch_32bit(path, args, CpuCoreMode::Three);
+    }
+    if (platform::SupportsForwarders &&
+        nro_get_xenosphere_layout(norm) == XenosphereLayout::Low39 &&
+        !process_has_low39_layout()) {
+        return launch_low39(path, args, CpuCoreMode::Four);
     }
 
     return launch_internal(path, args);
@@ -546,12 +609,23 @@ auto nro_launch(std::string path, std::string args, CpuCoreMode core_mode) -> Re
         args = nro_add_arg(path) + ' ' + args;
     }
 
-    if (nro_is_32bit(nro_normalise_path(path))) {
+    const auto norm = nro_normalise_path(path);
+    if (nro_is_32bit(norm)) {
         return launch_32bit(path, args, core_mode);
+    }
+    if (platform::SupportsForwarders &&
+        nro_get_xenosphere_layout(norm) == XenosphereLayout::Low39) {
+        if (process_has_low39_layout() && process_has_core_mode(core_mode)) {
+            return launch_internal(path, args);
+        }
+        return launch_low39(path, args, core_mode);
     }
 
     // the core launch needs a forwarder, Switch 2 ignores cpu_cores.
-    if (!platform::SupportsForwarders || process_matches_core_mode(core_mode)) {
+    // an nro set to 3 cores is also launched directly from a 4-core forwarder, as
+    // the file browser does: the redirect of the core launch can be lost before the
+    // restart, which only starts sphaira again.
+    if (!platform::SupportsForwarders || process_has_core_mode(core_mode)) {
         return launch_internal(path, args);
     }
 

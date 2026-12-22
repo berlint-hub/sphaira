@@ -198,7 +198,7 @@ static_assert(sizeof(CnmtHeader) == 0x20);
 struct NcmContentMetaData {
     NcmContentMetaHeader header;
     NcmApplicationMetaExtendedHeader extended;
-    NcmContentInfo infos[7]; // meta, then the program and control of up to three programs.
+    NcmContentInfo infos[25]; // meta, then program + control for primary + up to 10 helper programs.
 
     auto size() const -> size_t {
         return offsetof(NcmContentMetaData, infos) + header.content_count * sizeof(infos[0]);
@@ -250,6 +250,7 @@ struct NpdmPatch {
     // sets AllowDebug instead of ForceDebug in the DebugFlags capability,
     // ie. the process can be debugged rather than being a debugger itself.
     bool allow_debug{};
+    u32 sys_resource_size{};
 };
 
 struct NcapPatch {
@@ -554,6 +555,9 @@ auto patch_npdm(std::vector<u8>& npdm, const NpdmPatch& patch) -> bool {
     std::memcpy(meta.title_name, &patch.title_name, sizeof(meta.title_name));
     std::memcpy(meta.product_code, &patch.product_code, sizeof(patch.product_code));
     meta.flags = (meta.flags & ~ADDRESS_SPACE_MASK) | (static_cast<u8>(patch.address_space) << ADDRESS_SPACE_SHIFT);
+    if (patch.sys_resource_size) {
+        meta.sys_resource_size = patch.sys_resource_size;
+    }
     aci0.program_id = patch.tid;
     acid.program_id_min = patch.tid;
     acid.program_id_max = patch.tid;
@@ -1000,24 +1004,44 @@ auto forwarder_nro_is_32bit(const std::string& path) -> bool {
     return nro_is_32bit(nro_normalise_path(unquote_nro_path(path)));
 }
 
-// sphaira's own forwarder also has hbl32, as other programs of the title, which
-// it starts 32-bit nros with: prepare_32bit_launch. the cores a process gets are
-// in its npdm, so there is one for each choice. a program's id is the title's +
-// its index.
+auto hbl32_title_name(XenosphereLayout layout) -> const char* {
+    switch (layout) {
+        case XenosphereLayout::Vita32: return "vita32hb";
+        case XenosphereLayout::Ctr32:  return "ctr32hbl";
+        case XenosphereLayout::Big32:  return "big32hbl";
+        case XenosphereLayout::Low39:  return "low39hbl";
+        case XenosphereLayout::None:   break;
+    }
+    return "hbl32";
+}
+
+// sphaira's own forwarder also has hbl32/low39hbl, as other programs of the title,
+// which it starts 32-bit and Xenosphere low39 nros with. the cores and Xenosphere
+// memory layout (from the NPDM title_name prefix) are fixed per program, so
+// there is one for each combination. a program's id is the title's + its index.
 constexpr struct {
     u8 index;
     CpuCoreMode core_mode;
+    XenosphereLayout layout;
 } HBL32_PROGRAMS[]{
-    {1, CpuCoreMode::Three},
-    {2, CpuCoreMode::Four},
+    {1,  CpuCoreMode::Three, XenosphereLayout::None},
+    {2,  CpuCoreMode::Four,  XenosphereLayout::None},
+    {3,  CpuCoreMode::Three, XenosphereLayout::Ctr32},
+    {4,  CpuCoreMode::Four,  XenosphereLayout::Ctr32},
+    {5,  CpuCoreMode::Three, XenosphereLayout::Vita32},
+    {6,  CpuCoreMode::Four,  XenosphereLayout::Vita32},
+    {7,  CpuCoreMode::Three, XenosphereLayout::Big32},
+    {8,  CpuCoreMode::Four,  XenosphereLayout::Big32},
+    {9,  CpuCoreMode::Three, XenosphereLayout::Low39},
+    {10, CpuCoreMode::Four,  XenosphereLayout::Low39},
 };
 static_assert(sizeof(NcmContentMetaData::infos) / sizeof(NcmContentInfo) >= 1 + 2 * (1 + std::size(HBL32_PROGRAMS)));
 
 // this file in the forwarder's romfs holds their version, below.
 constexpr const char* HBL32_PROGRAM_FILE = "/hbl32Program";
-// raise it when 32-bit launches need newer programs than the forwarders have:
+// raise it when 32-bit/low39 launches need newer programs than the forwarders have:
 // those made before then use the exefs override, until they are made again.
-constexpr u32 HBL32_PROGRAM_VERSION = 2;
+constexpr u32 HBL32_PROGRAM_VERSION = 4;
 
 // this title's forwarder was installed again since it was started (written on
 // the installing thread).
@@ -1073,16 +1097,20 @@ auto forwarder_next_nro_path() -> std::string {
     return std::string{p};
 }
 
-auto build_hbl32_exefs(FileEntries& exefs, u64 tid, CpuCoreMode core_mode, ForwarderSvcDebugMode svc_debug_mode = ForwarderSvcDebugMode::Automatic) -> Result {
-    add_file_entry(exefs, "main", HBL32_MAIN_DATA);
-    add_file_entry(exefs, "main.npdm", HBL32_NPDM_DATA);
+auto build_hbl32_exefs(FileEntries& exefs, u64 tid, CpuCoreMode core_mode, ForwarderSvcDebugMode svc_debug_mode = ForwarderSvcDebugMode::Automatic, XenosphereLayout layout = XenosphereLayout::None) -> Result {
+    const bool is_low39 = layout == XenosphereLayout::Low39;
+    add_file_entry(exefs, "main", is_low39 ? std::span<const u8>{HBL_MAIN_DATA} : std::span<const u8>{HBL32_MAIN_DATA});
+    add_file_entry(exefs, "main.npdm", is_low39 ? std::span<const u8>{HBL_NPDM_DATA} : std::span<const u8>{HBL32_NPDM_DATA});
 
     NpdmPatch npdm_patch;
-    std::strcpy(npdm_patch.title_name, "hbl32");
+    std::strcpy(npdm_patch.title_name, hbl32_title_name(layout));
     npdm_patch.tid = tid;
-    npdm_patch.address_space = ForwarderAddressSpace::Bit32;
+    npdm_patch.address_space = is_low39 ? ForwarderAddressSpace::Bit39 : ForwarderAddressSpace::Bit32;
     npdm_patch.core_mode = core_mode;
     npdm_patch.svc_debug_mode = svc_debug_mode;
+    if (is_low39) {
+        npdm_patch.sys_resource_size = 16 * 1024 * 1024;
+    }
     R_UNLESS(patch_npdm(exefs[1].data, npdm_patch), Result_CoreUnavailable);
     R_SUCCEED();
 }
@@ -1179,12 +1207,19 @@ auto create_forwarder(ui::ProgressBox* pbox, OwoConfig& config, NcmStorageId sto
         npdm_patch.core_mode = config.core_mode;
         npdm_patch.allow_debug = native_game;
         npdm_patch.svc_debug_mode = native_game ? ForwarderSvcDebugMode::Disabled : config.svc_debug_mode;
+        const auto layout = nro_get_xenosphere_layout(nro_normalise_path(unquote_nro_path(config.nro_path)));
         if (is_32bit) {
-            std::strcpy(npdm_patch.title_name, "hbl32");
-            // the kernel only gives a 32-bit process a 32-bit address space.
-            if (config.address_space != ForwarderAddressSpace::Bit32 && config.address_space != ForwarderAddressSpace::Bit32NoAlias) {
+            std::strcpy(npdm_patch.title_name, hbl32_title_name(layout));
+            // the kernel only gives a 32-bit process a 32-bit address space, and
+            // Xenosphere custom layouts require the Alias-enabled 32-bit space.
+            if (layout != XenosphereLayout::None ||
+                (config.address_space != ForwarderAddressSpace::Bit32 && config.address_space != ForwarderAddressSpace::Bit32NoAlias)) {
                 npdm_patch.address_space = ForwarderAddressSpace::Bit32;
             }
+        } else if (layout == XenosphereLayout::Low39) {
+            std::strcpy(npdm_patch.title_name, hbl32_title_name(layout));
+            npdm_patch.address_space = ForwarderAddressSpace::Bit39;
+            npdm_patch.sys_resource_size = 16 * 1024 * 1024;
         }
         R_UNLESS(patch_npdm(exefs[1].data, npdm_patch), Result_CoreUnavailable);
 
@@ -1232,9 +1267,9 @@ auto create_forwarder(ui::ProgressBox* pbox, OwoConfig& config, NcmStorageId sto
 
     // create the hbl32 programs, each with its control
     if (has_hbl32_programs) {
-        for (const auto& [index, core_mode] : HBL32_PROGRAMS) {
+        for (const auto& [index, core_mode, layout] : HBL32_PROGRAMS) {
             FileEntries exefs, program_romfs, control_romfs;
-            R_TRY(build_hbl32_exefs(exefs, tid + index, core_mode, config.svc_debug_mode));
+            R_TRY(build_hbl32_exefs(exefs, tid + index, core_mode, config.svc_debug_mode, layout));
             add_file_entry(program_romfs, HBL32_PROGRAM_FILE, hbl32_version.data(), hbl32_version.length());
             nca_entries.emplace_back(
                 create_program_nca(tid + index, keys, exefs, program_romfs, {}, index)
@@ -1325,25 +1360,17 @@ auto install_forwader_internal(ui::ProgressBox* pbox, OwoConfig& config, NcmStor
         bool failed_to_remove_old{};
         for (u32 i = 0; i < legacy_tids.size(); i++) {
             const auto legacy_tid = legacy_tids[i];
-            if (legacy_tid == tid) {
-                continue;
-            }
-
+            if (legacy_tid == tid) continue;
             bool duplicate{};
-            for (u32 j = 0; j < i; j++) {
-                duplicate |= legacy_tids[j] == legacy_tid;
-            }
-            if (duplicate) {
-                continue;
-            }
-
+            for (u32 j = 0; j < i; j++) duplicate |= legacy_tids[j] == legacy_tid;
+            if (duplicate) continue;
             const auto rc = nsDeleteApplicationCompletely(legacy_tid);
             log_write("[owo] remove legacy forwarder tid:%016lX rc:0x%X\n", legacy_tid, rc);
-            if (R_FAILED(rc) && rc != 0x410) { // not found
-                failed_to_remove_old = true;
-            }
+            if (R_FAILED(rc) && rc != 0x410) failed_to_remove_old = true;
             ns::InvalidateApplicationControlCache(legacy_tid);
+            title::Invalidate(legacy_tid);
         }
+        title::Invalidate(tid);
         if (failed_to_remove_old) {
             App::Notify("Failed to remove old forwarder, please manually remove it!"_i18n);
         }
@@ -1525,13 +1552,13 @@ auto forwarder_has_hbl32_programs() -> bool {
 
 // the index of the hbl32 program to start in this title's forwarder. 0 if there
 // is none.
-auto find_hbl32_program(CpuCoreMode core_mode) -> u8 {
+auto find_hbl32_program(CpuCoreMode core_mode, XenosphereLayout layout) -> u8 {
     // what the romfs (of the one running) says may not be what is installed.
     if (hosversionBefore(5,0,0) || g_forwarder_replaced || !forwarder_has_hbl32_programs()) {
         return 0;
     }
     for (const auto& program : HBL32_PROGRAMS) {
-        if (program.core_mode == core_mode) {
+        if (program.core_mode == core_mode && program.layout == layout) {
             return program.index;
         }
     }
@@ -1688,9 +1715,16 @@ auto prepare_32bit_launch(const std::string& nro_path, const std::string& args, 
         }
     }
 
-    g_launch32_program = is_game ? 0 : find_hbl32_program(core_mode);
+    const auto layout = nro_get_xenosphere_layout(nro_normalise_path(nro_path));
+    // Xenosphere ctr32/vita32/low39 runtimes (Spectra, Vista, Autorun) use 4 CPU cores by default.
+    if ((layout == XenosphereLayout::Ctr32 || layout == XenosphereLayout::Vita32 || layout == XenosphereLayout::Low39) &&
+        core_mode == CpuCoreMode::Three) {
+        core_mode = CpuCoreMode::Four;
+    }
+
+    g_launch32_program = is_game ? 0 : find_hbl32_program(core_mode, layout);
     if (g_launch32_program) {
-        log_write("32-bit launch: %016lx program index %u\n", program_id, g_launch32_program);
+        log_write("32-bit launch: %016lx program index %u (layout %u)\n", program_id, g_launch32_program, static_cast<u32>(layout));
         g_launch32_args = nro_path + '\n' + args + '\n';
         g_launch32_pending = true;
         R_SUCCEED();
@@ -1699,7 +1733,7 @@ auto prepare_32bit_launch(const std::string& nro_path, const std::string& args, 
     g_launch32_args.clear();
 
     FileEntries exefs;
-    R_TRY(build_hbl32_exefs(exefs, program_id, core_mode));
+    R_TRY(build_hbl32_exefs(exefs, program_id, core_mode, ForwarderSvcDebugMode::Automatic, layout));
 
     const auto paths = launch32_paths(program_id);
     fs::FsNativeSd sd;
@@ -1753,6 +1787,10 @@ auto prepare_32bit_launch(const std::string& nro_path, const std::string& args, 
     g_launch32_paths = paths;
     g_launch32_pending = true;
     R_SUCCEED();
+}
+
+auto prepare_low39_launch(const std::string& nro_path, const std::string& args, CpuCoreMode core_mode) -> Result {
+    return prepare_32bit_launch(nro_path, args, core_mode);
 }
 
 // the last step of sphaira's exit, with the exit lock (held since start)
