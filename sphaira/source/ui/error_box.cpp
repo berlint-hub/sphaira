@@ -208,6 +208,7 @@ auto GetCodeMessage(Result rc) -> const char* {
         case Result_PluginFailedToDownload: return "SphairaError_PluginFailedToDownload";
         case Result_TextFileTooLarge: return "SphairaError_TextFileTooLarge";
         case Result_EsTicketNotFound: return "SphairaError_EsTicketNotFound";
+        case Result_TransferSourceEndedEarly: return "SphairaError_TransferSourceEndedEarly";
     }
 
     return "";
@@ -271,6 +272,8 @@ auto GetCodeHint(Result rc) -> std::string {
     return {};
 }
 
+constexpr Vec4 OK_BUTTON{455, 470, 365, 65};
+
 } // namespace
 
 ErrorBox::ErrorBox(const std::string& message) : m_message{message} {
@@ -282,6 +285,9 @@ ErrorBox::ErrorBox(const std::string& message) : m_message{message} {
     m_pos.y = 145;
 
     SetAction(Button::A, Action{[this](){
+        SetPop();
+    }});
+    SetAction(Button::B, Action{[this](){
         SetPop();
     }});
 
@@ -307,13 +313,17 @@ ErrorBox::ErrorBox(Result code, const std::string& message, const std::string& d
 
 auto ErrorBox::Update(Controller* controller, TouchInfo* touch) -> void {
     Widget::Update(controller, touch);
+
+    if (touch->is_clicked && touch->in_range(OK_BUTTON)) {
+        FireAction(Button::A);
+    }
 }
 
 auto ErrorBox::Draw(NVGcontext* vg, Theme* theme) -> void {
     gfx::dimBackground(vg);
     gfx::drawRect(vg, m_pos, theme->GetColour(ThemeEntryID_POPUP));
 
-    const Vec4 box = { 455, 470, 365, 65 };
+    const auto& box = OK_BUTTON;
     const auto center_x = m_pos.x + m_pos.w/2;
 
     gfx::drawTextArgs(vg, center_x, 180, 63, NVG_ALIGN_CENTER | NVG_ALIGN_TOP, theme->GetColour(ThemeEntryID_ERROR), "\uE140");

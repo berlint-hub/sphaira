@@ -12,9 +12,13 @@
 
 #include <cstring>
 #include <cmath>
+#include <utility>
 
 namespace sphaira::ui {
 namespace {
+
+// only used from the main thread, where boxes are destroyed.
+bool g_is_cancelled_callback{};
 
 void threadFunc(void* arg) {
     auto d = static_cast<ProgressBox::ThreadData*>(arg);
@@ -83,7 +87,11 @@ ProgressBox::~ProgressBox() {
     }
 
     if (m_done) {
-        m_done(m_thread_data.result);
+        // being cancelled can surface as any error, such as a failed download.
+        const auto cancelled = m_cancelled && R_FAILED(m_thread_data.result);
+        const auto old = std::exchange(g_is_cancelled_callback, cancelled);
+        m_done(cancelled ? Result_TransferCancelled : m_thread_data.result);
+        g_is_cancelled_callback = old;
     }
 
     App::SetBoostMode(false);
@@ -387,6 +395,10 @@ auto ProgressBox::WasCancelled() const -> bool {
     return m_cancelled;
 }
 
+auto ProgressBox::IsCancelledCallback() -> bool {
+    return g_is_cancelled_callback;
+}
+
 auto ProgressBox::ShouldExitResult() -> Result {
     if (ShouldExit()) {
         R_THROW(Result_TransferCancelled);
@@ -454,7 +466,8 @@ auto ProgressBox::CopyFile(fs::Fs* fs_src, fs::Fs* fs_dst, const fs::FsPath& src
         }, single_threaded ? thread::Mode::SingleThreaded : thread::Mode::MultiThreaded
     ));
 
-    R_SUCCEED();
+    // the copy is only done, and the source only safe to delete, if this worked.
+    return dst_file.Close();
 }
 
 auto ProgressBox::CopyFile(fs::Fs* fs, const fs::FsPath& src_path, const fs::FsPath& dst_path, bool single_threaded) -> Result {
