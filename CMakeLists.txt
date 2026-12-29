@@ -30,6 +30,15 @@ elseif (SWITCH2)
     message(FATAL_ERROR "SWITCH2 is set, but ${CMAKE_TOOLCHAIN_FILE} is not the Switch 2 toolchain. Use a new build directory.")
 endif()
 
+# Switch 2 supports more than it used to. the build folder of an older version
+# still has these turned off, as they were forced.
+foreach (feature IN ITEMS ENABLE_VIDEO ENABLE_LIBUSBHSFS ENABLE_NTFS)
+    get_property(help CACHE ${feature} PROPERTY HELPSTRING)
+    if (help STREQUAL "not available on Switch 2")
+        unset(${feature} CACHE)
+    endif()
+endforeach()
+
 # enable setting cmake options via set()
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
@@ -72,12 +81,10 @@ if (NOT SWITCH2)
     add_subdirectory(hbl)
 endif()
 
-# the video player's decoders are a plugin, which is released on its own.
+# the video player's decoders are a plugin, which is released on its own. both
+# consoles use the one from the Switch 1 build.
 option(ENABLE_VIDEO "enables the video player and builds its plugin" ON)
-if (SWITCH2)
-    set(ENABLE_VIDEO OFF CACHE BOOL "not available on Switch 2" FORCE)
-endif()
-if (ENABLE_VIDEO)
+if (ENABLE_VIDEO AND NOT SWITCH2)
     add_subdirectory(plugins)
 endif()
 

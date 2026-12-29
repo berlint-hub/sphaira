@@ -28,8 +28,8 @@ inline constexpr bool SupportsContentMetaEdit = !IsSwitch2;
 inline constexpr bool SupportsGameCard = !IsSwitch2;
 // usb install, libounce has not adapted usb:ds yet.
 inline constexpr bool SupportsUsbInstall = !IsSwitch2;
-// usb:hs, which the export to another console needs. under kaiHEN asking for it
-// never returns, and blocks every later homebrew until the console restarts.
+// libnx's usb:hs, which the export to another console needs. Switch 2 has another
+// version of it, only usb drives were made to work with that (switch2/usbhsfs).
 inline constexpr bool SupportsUsbHost = !IsSwitch2;
 // Joy-Con 2 has no ir camera.
 inline constexpr bool SupportsIrs = !IsSwitch2;
@@ -38,8 +38,8 @@ inline constexpr bool SupportsThemezer = !IsSwitch2;
 // emummc and exosphère configs, and atmosphère's folders. svcCallSecureMonitor
 // ends the process on Switch 2.
 inline constexpr bool HasAtmosphere = !IsSwitch2;
-// the calibration and safe mode partitions and the raw nand, fs locks the raw
-// partitions on Switch 2.
+// the calibration and safe mode partitions as file systems. on Switch 2, fs has the
+// raw ones of the file systems that are in use locked, such as user and system.
 inline constexpr bool SupportsAllNandPartitions = !IsSwitch2;
 // the web applet only shows "This feature is not available" on Switch 2.
 inline constexpr bool SupportsWebApplet = !IsSwitch2;
@@ -47,5 +47,7 @@ inline constexpr bool SupportsWebApplet = !IsSwitch2;
 inline constexpr bool ShowsAbiWarning = !IsSwitch2;
 // render at the output resolution: 1080p handheld, the tv's (up to 4K) docked.
 inline constexpr bool FollowsDisplayResolution = IsSwitch2;
+// hot-reload kaiHEN from inside Sphaira without restarting the console.
+inline constexpr bool SupportsHenReload = IsSwitch2;
 
 } // namespace sphaira::platform

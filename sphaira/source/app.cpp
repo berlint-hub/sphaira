@@ -17,6 +17,10 @@
 #endif
 
 #include "app.hpp"
+#if defined(__SWITCH2__)
+#include "hen_reload.hpp"
+#include "ui/hen_reload_box.hpp"
+#endif
 #include "log.hpp"
 #include "ui/nvg_util.hpp"
 #include "nro.hpp"
@@ -96,6 +100,58 @@ void ApplyHddMountFlags() {
     }
 
     usbHsFsSetFileSystemMountFlags(flags);
+}
+
+#ifdef __SWITCH2__
+// usb:hs is the one service that has frozen a Switch 2 before. it's opened on
+// every start, and sphaira may be the homebrew menu, so it must not get stuck
+// there every time: this file is only left behind if the console froze.
+constexpr fs::FsPath HDD_GUARD_PATH{"/config/sphaira/hdd_init"};
+#endif
+
+} // namespace
+
+#ifdef __SWITCH2__
+// the thread that opens and mounts the drives also calls this.
+extern "C" void usbHs2SetGuard(bool active) {
+    static Mutex mutex{};
+    static int count{};
+    SCOPED_MUTEX(&mutex);
+
+    fs::FsNativeSd fs;
+    if (active) {
+        if (!count++) {
+            fs.CreateFile(HDD_GUARD_PATH);
+            fs.Commit();
+        }
+    } else if (!--count) {
+        fs.DeleteFile(HDD_GUARD_PATH);
+    }
+}
+#endif
+
+namespace {
+
+// returns false if hdds should be turned off.
+bool InitHdd() {
+    ApplyHddMountFlags();
+
+#ifdef __SWITCH2__
+    if (fs::FsNativeSd fs; fs.FileExists(HDD_GUARD_PATH)) {
+        log_write("[USBHSFS] the console froze the last time\n");
+        fs.DeleteFile(HDD_GUARD_PATH);
+        return false;
+    }
+    usbHs2SetGuard(true);
+#endif
+
+    const auto rc = usbHsFsInitialize(1);
+    log_write("[USBHSFS] init: 0x%X\n", rc);
+
+#ifdef __SWITCH2__
+    usbHs2SetGuard(false);
+#endif
+    return true;
 }
 
 } // namespace
@@ -605,6 +661,15 @@ void LoadThemeInternal(ThemeMeta meta, ThemeData& theme_data, int inherit_level 
     }
 }
 
+// shown with the options that share the raw partitions.
+auto GetNandBackupInfo() -> std::string {
+    return i18n::get("nand_backup_info",
+        "Shows the NAND partitions as files, to make a backup of them. They can only be read.\n\n"
+        "A full backup is BootPartition1Root.bin, BootPartition2Root.bin and UserDataRoot.bin.\n"
+        "UserDataRoot.bin is as large as the whole NAND, make sure that there is enough space for it."
+    );
+}
+
 void nxlink_callback(const NxlinkCallbackData *data) {
     App::NotifyFlashLed();
     evman::push(*data, false);
@@ -1042,8 +1107,7 @@ void App::SetHddEnable(bool enable) {
         g_app->m_hdd_enabled.Set(enable);
 #ifdef ENABLE_LIBUSBHSFS
         if (enable) {
-            ApplyHddMountFlags();
-            usbHsFsInitialize(1);
+            InitHdd();
         } else {
             usbHsFsExit();
         }
@@ -1074,13 +1138,11 @@ void App::SetHddIgnoreHibernation(bool enable) {
 
 void App::RemountHdd() {
 #ifdef ENABLE_LIBUSBHSFS
-    ApplyHddMountFlags();
-
     // mount flags are only read when a device is mounted, so cycle the library
     // to pick them up, otherwise the user would have to unplug the drive.
     if (App::GetHddEnable()) {
         usbHsFsExit();
-        usbHsFsInitialize(1);
+        InitHdd();
     }
 #endif // ENABLE_LIBUSBHSFS
 }
@@ -1354,6 +1416,11 @@ void App::Exit() {
 
 void App::ExitRestart() {
     nro_launch(GetExePath());
+    Exit();
+}
+
+void App::ExitToHome() {
+    __nx_applet_exit_mode = 1;
     Exit();
 }
 
@@ -2091,6 +2158,12 @@ App::App(const char* argv0) {
         __nx_applet_exit_mode = 1;
     }
 
+#if defined(__SWITCH2__)
+    if constexpr (platform::SupportsHenReload) {
+        hen_reload::Init();
+    }
+#endif
+
     // init fs for app use.
     m_fs = std::make_shared<fs::FsNativeSd>(true);
 
@@ -2177,6 +2250,7 @@ App::App(const char* argv0) {
             else if (app->m_mtp_pid.LoadFrom(Key, Value)) {}
             else if (app->m_mtp_allocate_file.LoadFrom(Key, Value)) {}
             else if (app->m_mtp_show_album.LoadFrom(Key, Value)) {}
+            else if (app->m_mtp_show_bis_storage.LoadFrom(Key, Value)) {}
             else if (app->m_mtp_show_content_sd.LoadFrom(Key, Value)) {}
             else if (app->m_mtp_show_content_system.LoadFrom(Key, Value)) {}
             else if (app->m_mtp_show_content_user.LoadFrom(Key, Value)) {}
@@ -2315,8 +2389,9 @@ App::App(const char* argv0) {
 #ifdef ENABLE_LIBUSBHSFS
         if (App::GetHddEnable()) {
             SCOPED_TIMESTAMP("hdd init");
-            ApplyHddMountFlags();
-            usbHsFsInitialize(1);
+            if (!InitHdd()) {
+                m_hdd_enabled.Set(false);
+            }
         }
 #endif // ENABLE_LIBUSBHSFS
 
@@ -2819,6 +2894,14 @@ void App::DisplayAdvancedOptions(bool left_side) {
     options->Add<ui::SidebarEntryCallback>("Export options"_i18n, [left_side](){
         App::DisplayDumpOptions(left_side);
     },  "Change the export options."_i18n);
+
+#if defined(__SWITCH2__)
+    if constexpr (platform::SupportsHenReload) {
+        options->Add<ui::SidebarEntryCallback>("Reload kaiHEN"_i18n, [](){
+            App::Push<ui::HenReloadBox>();
+        },  ui::HenReloadBox::GetInfo());
+    }
+#endif
 }
 
 void App::DisplayInstallOptions(bool left_side) {
@@ -3086,7 +3169,12 @@ void App::DisplayFtpOptions(bool left_side) {
         );
     }
 
-    if (platform::SupportsAllNandPartitions) {
+    // some of them are locked on Switch 2, those are not listed.
+    if (platform::IsSwitch2) {
+        options->Add<ui::SidebarEntryBool>(
+            "Show bis storage"_i18n, App::GetApp()->m_ftp_show_bis_storage, GetNandBackupInfo()
+        );
+    } else {
         options->Add<ui::SidebarEntryBool>(
             "Show bis storage"_i18n, App::GetApp()->m_ftp_show_bis_storage,
             i18n::get("bis_contents_info",
@@ -3107,7 +3195,9 @@ void App::DisplayFtpOptions(bool left_side) {
                 "- SystemProperEncryption.bin"
             )
         );
+    }
 
+    if (platform::SupportsAllNandPartitions) {
         options->Add<ui::SidebarEntryBool>(
             "Show bis file systems"_i18n, App::GetApp()->m_ftp_show_bis_fs,
             i18n::get("bis_fs_info",
@@ -3224,6 +3314,10 @@ void App::DisplayMtpOptions(bool left_side) {
     options->Add<ui::SidebarEntryBool>(
         "Show album"_i18n, App::GetApp()->m_mtp_show_album,
         "Shows the microSD card album folder."_i18n
+    );
+
+    options->Add<ui::SidebarEntryBool>(
+        "Show bis storage"_i18n, App::GetApp()->m_mtp_show_bis_storage, GetNandBackupInfo()
     );
 
     options->Add<ui::SidebarEntryBool>(
@@ -3421,6 +3515,14 @@ App::~App() {
                 i18n::exit();
             }
 
+            // before the drives and network mounts that it has files open on.
+#ifdef ENABLE_FTPSRV
+            {
+                SCOPED_TIMESTAMP("ftp exit");
+                ftpsrv::Exit();
+            }
+#endif // ENABLE_FTPSRV
+
 #ifdef ENABLE_LIBUSBDVD
             {
                 SCOPED_TIMESTAMP("usbdvd_exit");
@@ -3436,6 +3538,10 @@ App::~App() {
 #endif // ENABLE_LIBHAZE
 
 #if defined(__SWITCH2__)
+            if constexpr (platform::SupportsHenReload) {
+                SCOPED_TIMESTAMP("hen reload exit");
+                hen_reload::Exit();
+            }
             // the next homebrew runs in this process, and hid would keep writing
             // to the joy-con mouse memory.
             if (m_pointer_open) {
@@ -3463,13 +3569,6 @@ App::~App() {
                 audio::CloseSong(&m_background_music);
                 audio::Exit();
             }
-
-#ifdef ENABLE_FTPSRV
-            {
-                SCOPED_TIMESTAMP("ftp exit");
-                ftpsrv::Exit();
-            }
-#endif // ENABLE_FTPSRV
 
             {
                 SCOPED_TIMESTAMP("nxlink exit");
